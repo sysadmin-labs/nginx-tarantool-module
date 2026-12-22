@@ -1811,7 +1811,8 @@ tp_reply(struct tpresponse *r, const char * const buf, size_t size)
 			mp_next(&p);
 			break;
 		}
-		r->bitmap |= (1ULL << key);
+		if (key < 64)
+			r->bitmap |= (1ULL << key);
 	}
 
 	/* body */
@@ -1842,8 +1843,24 @@ tp_reply(struct tpresponse *r, const char * const buf, size_t size)
 			r->data_end = p;
 			break;
 		}
+		/*
+		 * Every key this parser has no use for is stepped over.
+		 * Since 2.4 an error reply carries IPROTO_ERROR (0x52), a
+		 * map, next to the message.  Its value used to be left
+		 * unread, so any key after it would have been read out of
+		 * the middle of that map.
+		 */
+		default:
+			mp_next(&p);
+			break;
 		}
-		r->bitmap |= (1ULL << key);
+		/*
+		 * The bitmap has 64 bits and IPROTO_ERROR is 82: shifting
+		 * by that is undefined, so a key past the bitmap is not
+		 * recorded.  Nothing in this module reads the bitmap.
+		 */
+		if (key < 64)
+			r->bitmap |= (1ULL << key);
 	}
 	if (r->data) {
 		if (tp_array_itr_init(&r->tuple_itr, r->data, r->data_end - r->data))
