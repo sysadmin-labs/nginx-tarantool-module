@@ -50,6 +50,10 @@
   `tnt_out_multiplier` times the reply and doubles up to eight times when
   the JSON needs it, every write is held to the room that is left, and a
   batch keeps back the byte for the separator after each reply.
+- **Infinity and NaN made the reply invalid JSON.** They were written as
+  `inf`, `-inf` and `nan`, which no JSON parser takes. They are written
+  as `null` now, as `JSON.stringify()` does, so the rest of the reply
+  stays readable.
 - **Doubles came back with six decimals.** They were printed with `%f`:
   0.1 became 0.100000, -2.5e-7 became -0.000000, and 1e300 a 301-digit
   number written past the end of the buffer. They are printed in the

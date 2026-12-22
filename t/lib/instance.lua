@@ -80,6 +80,11 @@ function functions.rest_fn(req)
     return {req.method, req.uri, req.args and req.args.x}
 end
 
+-- Numbers JSON has no form for, next to one it has.
+function functions.not_numbers()
+    return {1/0, -1/0, 0/0, 1.5}
+end
+
 -- Which connection the call came in on, as Tarantool sees its far end.
 -- Two calls with the same answer went over one kept connection.
 function functions.peer()

@@ -72,6 +72,11 @@ the first location and gets `{"id": 1, "result": [...]}` back, `result`
 holding what the function returned. A batch, an array of such calls, is
 answered with an array in the same order.
 
+Numbers come back in the shortest form that reads back as the same
+value. JSON has no infinity and no NaN, so those are written as `null`,
+as `JSON.stringify()` does; a function that needs to tell them apart
+returns them as strings.
+
 The REST form takes the function name from the first segment of the
 request path, so `GET /myfunc/tail?x=1` calls `myfunc`. The location
 prefix is not stripped: under `location /api/` every request calls a

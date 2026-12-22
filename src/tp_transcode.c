@@ -48,6 +48,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include <math.h>
 
 enum type {
     TYPE_MAP = 1,
@@ -942,6 +943,15 @@ tp2json_double(tp2json_t *ctx, double v, bool single)
 {
     char buf[32];
     int prec, last;
+
+    /*
+     * JSON has no infinity and no NaN, and "%g" writes inf and nan, which
+     * no JSON parser takes.  They are written as null, the way
+     * JSON.stringify() does: the reply stays valid and keeps its shape,
+     * where an error would throw the whole result away for one number.
+     */
+    if (!isfinite(v))
+        return tp2json_printf(ctx, "null");
 
     prec = single ? 6 : 15;
     last = single ? 9 : 17;
