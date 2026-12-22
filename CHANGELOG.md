@@ -23,6 +23,13 @@
 
 ### Fixed
 
+- **An error from Tarantool could come back as something that is not
+  JSON.** The message went out between two quotes exactly as Tarantool
+  wrote it, and Tarantool's own messages quote names: a duplicate key
+  reads `Duplicate key exists in unique index "primary" in space
+  "users"`. A `box.error` reason with a quote, a backslash or a line
+  break did the same. The message is escaped like every other string of
+  the reply now.
 - **Length fields were stored through misaligned `uint32_t` pointers.**
   The request builder and the transcoder patched a msgpack length into
   place with `*(uint32_t *) p = mp_bswap_u32(n)` at addresses that are

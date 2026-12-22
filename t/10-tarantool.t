@@ -294,7 +294,20 @@ POST /api
 
 
 
-=== TEST 6: a function guest may not execute is refused by Tarantool
+=== TEST 6: a box.error message is escaped like any other string
+Quotes, a backslash and a line break, which went out raw before and
+made the reply something no JSON parser takes.
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"fail","params":["say \"no\", C:\\tmp\nnext line"],"id":4}
+--- response_body chomp
+{"id":4,"error":{"message":"say \"no\", C:\\tmp\nnext line","code":-37010}}
+
+
+
+=== TEST 7: a function guest may not execute is refused by Tarantool
 --- config
     location /api { tnt_pass tnt; }
 --- request
@@ -305,7 +318,7 @@ POST /api
 
 
 
-=== TEST 7: a function reaching into a space guest may not read gets an error, not data
+=== TEST 8: a function reaching into a space guest may not read gets an error, not data
 --- config
     location /api { tnt_pass tnt; }
 --- request
@@ -316,7 +329,7 @@ POST /api
 
 
 
-=== TEST 8: REST: the first path segment names the function, the request is its argument
+=== TEST 9: REST: the first path segment names the function, the request is its argument
 --- config
     location /rest_fn {
         tnt_http_rest_methods get;
@@ -330,7 +343,7 @@ GET /rest_fn/tail?x=42
 
 
 
-=== TEST 9: REST: the location prefix is not stripped, it is the function name
+=== TEST 10: REST: the location prefix is not stripped, it is the function name
 --- config
     location /api/ {
         tnt_http_rest_methods get;
@@ -343,7 +356,7 @@ GET /api/rest_fn
 
 
 
-=== TEST 10: CRUD through the directives, on both indexes
+=== TEST 11: CRUD through the directives, on both indexes
 --- config
     location /users/get     { tnt_select 512 0 0 10 eq "id=%n"; tnt_pass tnt; }
     location /users/by_age  { tnt_select 512 1 0 10 eq "age=%n"; tnt_pass tnt; }
@@ -355,6 +368,7 @@ GET /api/rest_fn
 [
     "GET /users/get?id=1",
     "GET /users/by_age?age=25",
+    "GET /users/insert?id=4&name=dave&age=40",
     "GET /users/insert?id=4&name=dave&age=40",
     "GET /users/replace?id=4&name=dave&age=41",
     # an update operation is "<op>,<field number>,<value>", the field
@@ -369,6 +383,8 @@ GET /api/rest_fn
     '{"id":0,"result":[[1,"alice",30]]}',
     '{"id":0,"result":[[2,"bob",25],[3,"carol",25]]}',
     '{"id":0,"result":[[4,"dave",40]]}',
+    # Tarantool's own message quotes the index and space names
+    '{"id":0,"error":{"message":"Duplicate key exists in unique index \"primary\" in space \"users\" with old tuple - [4, \"dave\", 40] and new tuple - [4, \"dave\", 40]","code":-32771}}',
     '{"id":0,"result":[[4,"dave",41]]}',
     '{"id":0,"result":[[4,"david",42]]}',
     '{"id":0,"result":[[4,"david",42]]}',
@@ -378,7 +394,7 @@ GET /api/rest_fn
 
 
 
-=== TEST 11: select with a limit and an offset from the request, and the limit capped
+=== TEST 12: select with a limit and an offset from the request, and the limit capped
 --- config
     location /users/page {
         tnt_select_limit_max 2;
@@ -402,7 +418,7 @@ GET /api/rest_fn
 
 
 
-=== TEST 12: a tuple that breaks the space format is Tarantool's error
+=== TEST 13: a tuple that breaks the space format is Tarantool's error
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
 --- request
@@ -412,7 +428,7 @@ GET /users/insert?id=5&name=eve
 
 
 
-=== TEST 13: a form-encoded body fills the format instead of the query string
+=== TEST 14: a form-encoded body fills the format instead of the query string
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
     location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
@@ -425,7 +441,7 @@ Content-Type: application/x-www-form-urlencoded
 
 
 
-=== TEST 14: a space guest has no privilege on stays shut, even when nginx names it
+=== TEST 15: a space guest has no privilege on stays shut, even when nginx names it
 --- config
     location /secret { tnt_select 513 0 0 10 eq "id=%n"; tnt_pass tnt; }
 --- request
@@ -435,7 +451,7 @@ GET /secret?id=1
 
 
 
-=== TEST 15: a slow function does not hold up the rest of nginx
+=== TEST 16: a slow function does not hold up the rest of nginx
 The slow call is open in Tarantool for the whole block: it returns only
 when release() is called, which is the block's second request.  The
 first one goes to a location that has nothing to do with Tarantool.
@@ -458,7 +474,7 @@ main::wait_for('the slow call to be waiting in Tarantool', sub {
 
 
 
-=== TEST 16: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
+=== TEST 17: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
 The abandoned call is still waiting when release() runs, so release()
 counts it; the call after that gets its own result and not the
 abandoned one's.
@@ -491,7 +507,7 @@ abandoned one's.
 
 
 
-=== TEST 17: Tarantool restarted under a running nginx is reached again
+=== TEST 18: Tarantool restarted under a running nginx is reached again
 Before the restart a call leaves a connection in the keepalive pool;
 while Tarantool is down a request fails with 502 instead of hanging;
 after it is back the same nginx process answers from the new instance.

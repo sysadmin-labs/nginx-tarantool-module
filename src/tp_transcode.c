@@ -43,6 +43,7 @@
 #include "tp_transcode.h"
 #include "json_encoders.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1058,6 +1059,29 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
 #undef PUT_CHAR
 }
 
+/*
+ * Print into the output and advance only past what fitted.  A plain
+ * "pos += snprintf(...)" advances by what the text would have needed, so
+ * a value that did not fit left pos behind the end of the buffer.
+ */
+static bool
+tp2json_printf(tp2json_t *ctx, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    size_t room = ctx->end - ctx->pos;
+
+    va_start(ap, fmt);
+    n = vsnprintf(ctx->pos, room, fmt, ap);
+    va_end(ap);
+
+    if (n < 0 || (size_t) n >= room)
+        return false;
+
+    ctx->pos += n;
+    return true;
+}
+
 static enum tt_result
 tp_reply2json_transcode(void *ctx_, const char *in, size_t in_size)
 {
@@ -1077,20 +1101,41 @@ tp_reply2json_transcode(void *ctx_, const char *in, size_t in_size)
 
     if (ctx->r.error) {
 
-        const int elen = ctx->r.error_end - ctx->r.error;
-        ctx->pos += snprintf(ctx->pos, ctx->end - ctx->pos,
-                "{\"id\":%zu,\"error\":{\"message\":\"%.*s\",\"code\":%d}",
-                (size_t)tp_getreqid(&ctx->r),
-                elen, ctx->r.error,
-                code_conv(ctx->r.code));
+        /*
+         * The message is Tarantool's text and goes out as a JSON string
+         * like every other one.  It used to be printed in between two
+         * quotes as it was, and Tarantool's own messages quote names,
+         * as in: Duplicate key exists in unique index "primary" in space
+         * "users".  So the reply was not JSON.
+         */
+        const char *emsg;
+
+        if (!tp2json_printf(ctx, "{\"id\":%zu,\"error\":{\"message\":",
+                            (size_t) tp_getreqid(&ctx->r)))
+        {
+            OOM_TP2JSON;
+        }
+
+        emsg = json_encode_string_ns(&ctx->pos, ctx->end - ctx->pos,
+                                     ctx->r.error,
+                                     ctx->r.error_end - ctx->r.error);
+        if (emsg) {
+            say_error_(ctx->tc, -32603, emsg, strlen(emsg));
+            goto error_exit;
+        }
+
+        if (!tp2json_printf(ctx, ",\"code\":%d}", code_conv(ctx->r.code)))
+            OOM_TP2JSON;
 
         rc = TP_TNT_ERROR;
 
     } else {
 
-        if (!ctx->pure_result) {
-            ctx->pos += snprintf(ctx->output, ctx->end - ctx->output,
-                "{\"id\":%zu,\"result\":", (size_t) tp_getreqid(&ctx->r));
+        if (!ctx->pure_result
+            && !tp2json_printf(ctx, "{\"id\":%zu,\"result\":",
+                               (size_t) tp_getreqid(&ctx->r)))
+        {
+            OOM_TP2JSON;
         }
 
 
@@ -1106,6 +1151,8 @@ tp_reply2json_transcode(void *ctx_, const char *in, size_t in_size)
          */
         ctx->r.error)
     {
+        if (unlikely(ctx->pos == ctx->end))
+            OOM_TP2JSON;
         *ctx->pos = '}';
         ++ctx->pos;
     }
