@@ -1,10 +1,8 @@
 # The directives parse, and the ones that are wrong are refused.
 #
-# There is no Tarantool instance here: its protocol is msgpack over a
-# binary channel, and a stand-in for it has to be written before the
-# proxying itself can be tested.  What is asked here is what nginx
-# accepts, which is the part that breaks when the module meets a newer
-# nginx.
+# There is no Tarantool instance here, t/10-tarantool.t has one.  What
+# is asked here is what nginx accepts, which is the part that breaks when
+# the module meets a newer nginx.
 
 use Test::Nginx::Socket 'no_plan';
 
@@ -104,7 +102,21 @@ A name used to go through atoi() and allow space 0.
 
 
 
-=== TEST 6: an unknown REST method is refused
+=== TEST 6: a special format name with one percent sign is refused, and the message says how
+--- http_config
+    upstream tnt { server 127.0.0.1:3301; }
+--- config
+    location /t {
+        tnt_pass   tnt;
+        tnt_select 512 0 0 10 eq "limit=%lim&key=%n";
+    }
+--- must_die
+--- error_log
+%%lim,%%off,%%it,%%space_id,%%idx_id
+
+
+
+=== TEST 7: an unknown REST method is refused
 --- http_config
     upstream tnt { server 127.0.0.1:3301; }
 --- config
@@ -116,7 +128,7 @@ A name used to go through atoi() and allow space 0.
 
 
 
-=== TEST 7: a request without a backend fails, it does not crash
+=== TEST 8: a request without a backend fails, it does not crash
 --- http_config
     upstream tnt { server 127.0.0.1:1; }
 --- config

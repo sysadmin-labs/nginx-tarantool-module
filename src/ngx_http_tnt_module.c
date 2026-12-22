@@ -1613,9 +1613,15 @@ ngx_http_tnt_format_compile(ngx_conf_t *cf, ngx_http_tnt_loc_conf_t *conf,
     return NGX_CONF_OK;
 
 unknown_format_error:
+    /*
+     * The special names are compared with two percent signs, see above,
+     * so that is how they are listed; the message used to name them with
+     * one, a spelling that is itself refused with this message.
+     */
     return "unknown format has been found, "
-        "allowed %n,%d,%f,%s,%b,%lim,%off,%it,"
-        "%space_id,%idx_id,%kn,%kd,%kf,%ks";
+        "allowed %n,%d,%f,%s,%b, %kn,%kd,%kf,%ks,%kb for tnt_update keys, "
+        "%on,%od,%of,%os,%ob for tnt_upsert operations, "
+        "%%lim,%%off,%%it,%%space_id,%%idx_id";
 }
 
 

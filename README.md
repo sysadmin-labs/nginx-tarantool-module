@@ -186,8 +186,10 @@ A literal `+` has to travel as `%2B`, a bare one is a space.
 
 Five names are taken from the request instead of the directive, and are
 written with two percent signs, which is what the parser compares:
-`%%lim`, `%%off`, `%%it`, `%%space_id` and `%%idx_id`. A limit above
-`tnt_select_limit_max` (100) is refused.
+`%%lim`, `%%off`, `%%it`, `%%space_id` and `%%idx_id`. With one percent
+sign most of them are refused, but `%space_id` is taken for `%s`, a
+string field, because types are matched by their first letters. A limit
+above `tnt_select_limit_max` (100) is refused.
 
 The answer is `{"id": 0, "result": [...]}` with the tuples the operation
 returned: the selected ones, the inserted or replaced one, the old one

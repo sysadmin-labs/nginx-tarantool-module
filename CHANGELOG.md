@@ -52,6 +52,11 @@
   `tnt_allowed_indexes 0,1` only index 0. Ids went through `atoi()`, so a
   name allowed space 0. The whole list counts now, and a value that is
   not a list of numeric ids is refused when the configuration is read.
+- The message for an unknown format type named the special values
+  `%lim`, `%off`, `%it`, `%space_id` and `%idx_id` with one percent sign,
+  a spelling the parser refuses with that very message. It lists them as
+  the parser takes them, `%%lim` and so on, and names the update and
+  upsert types it left out.
 - **Length fields were stored through misaligned `uint32_t` pointers.**
   The request builder and the transcoder patched a msgpack length into
   place with `*(uint32_t *) p = mp_bswap_u32(n)` at addresses that are
