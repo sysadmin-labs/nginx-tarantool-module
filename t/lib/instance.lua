@@ -80,6 +80,12 @@ function functions.rest_fn(req)
     return {req.method, req.uri, req.args and req.args.x}
 end
 
+-- Which connection the call came in on, as Tarantool sees its far end.
+-- Two calls with the same answer went over one kept connection.
+function functions.peer()
+    return box.session.peer()
+end
+
 -- Which process answered.  The restart test asks before and after.
 function functions.whoami()
     return box.info.pid
@@ -91,12 +97,14 @@ end
 -- waits for instead of a delay it guesses.  60 seconds is only the bound
 -- after which a forgotten call gives up on its own.
 local gate = fiber.cond()
+local returned = fiber.cond()
 local waiting = 0
 
 function functions.slow()
     waiting = waiting + 1
     gate:wait(60)
     waiting = waiting - 1
+    returned:broadcast()
     return 'slow call done'
 end
 
@@ -108,6 +116,19 @@ function functions.release()
     local n = waiting
     gate:broadcast()
     return n
+end
+
+-- release(), but answering only after every call it released.  Fibers
+-- take turns, so a released call that has signalled here has also
+-- written its answer before this one gets to run again: on a shared
+-- connection the old answers are on the wire ahead of this one.
+function functions.release_after()
+    local n = waiting
+    gate:broadcast()
+    while waiting > 0 do
+        returned:wait(60)
+    end
+    return 'released ' .. n
 end
 
 for name, fn in pairs(functions) do

@@ -173,6 +173,25 @@ sub http_get {
     return http_read(http_send("GET $path HTTP/1.0\r\nHost: localhost\r\n\r\n"));
 }
 
+# Read from a socket until what came so far matches, and leave it open.
+sub read_until {
+    my ($s, $re) = @_;
+    my $sel = IO::Select->new($s);
+    my $buf = '';
+    my $deadline = time + $patience;
+    while ($buf !~ $re) {
+        die "gave up after ${patience}s waiting for $re, got: $buf\n"
+            if time >= $deadline || !$sel->can_read($deadline - time);
+        sysread($s, $buf, 65536, length $buf) or die "closed, got: $buf\n";
+    }
+    return $buf;
+}
+
+sub error_log_has {
+    my ($re) = @_;
+    return slurp($Test::Nginx::Util::ErrLogFile) =~ $re;
+}
+
 sub wait_for {
     my ($what, $test) = @_;
     my $deadline = time + $patience;
@@ -184,6 +203,7 @@ sub wait_for {
 }
 
 our $slow_call;
+our @peers;
 
 # The answer to a request held open across a block, read once the block
 # has done what it needs to do while that request waits.
@@ -195,6 +215,16 @@ add_response_body_check(sub {
         Test::More::is($status, 200, $block->name . ' - the slow call itself answers');
         Test::More::is($slow, '{"id":0,"result":["slow call done"]}',
                        $block->name . ' - with its own result');
+    }
+
+    if ($block->name =~ /is used again/) {
+        my @peers = $body =~ /"result":\["([^"]+)"\]/g;
+        push @main::peers, @peers;
+        if ($req_idx == 2) {
+            Test::More::is(scalar(@main::peers), 4, $block->name . ' - four answers');
+            Test::More::is(scalar(keys %{{ map { $_ => 1 } @main::peers }}), 1,
+                           $block->name . ' - all over one connection');
+        }
     }
 
     if ($block->name =~ /restarted/) {
@@ -278,13 +308,13 @@ Both used to run past the end of the output buffer.
     location /api { tnt_pass tnt; }
 --- request eval
 [
-    "POST /api\n" . '{"method":"echo","params":[' . join(',', ('null') x 100) . '],"id":1}',
-    "POST /api\n" . '{"method":"echo","params":[' . join(',', ('false') x 300) . '],"id":2}',
+    "POST /api\n" . '{"method":"echo","params":[' . CORE::join(',', ('null') x 100) . '],"id":1}',
+    "POST /api\n" . '{"method":"echo","params":[' . CORE::join(',', ('false') x 300) . '],"id":2}',
 ]
 --- response_body eval
 [
-    '{"id":1,"result":[' . join(',', ('null') x 100) . ']}',
-    '{"id":2,"result":[' . join(',', ('false') x 300) . ']}',
+    '{"id":1,"result":[' . CORE::join(',', ('null') x 100) . ']}',
+    '{"id":2,"result":[' . CORE::join(',', ('false') x 300) . ']}',
 ]
 
 
@@ -575,7 +605,110 @@ abandoned one's.
 
 
 
-=== TEST 21: Tarantool restarted under a running nginx is reached again
+=== TEST 21: a connection that has delivered everything is used again
+A single call, a batch and a single call again through an upstream that
+keeps one connection; Tarantool sees them all come in on the same one.
+--- http_config
+    upstream tnt1 {
+        server 127.0.0.1:$TEST_NGINX_TARANTOOL_PORT;
+        keepalive 1;
+    }
+--- config
+    location /api { tnt_pass tnt1; }
+--- request eval
+[
+    "POST /api\n" . '{"method":"peer","params":[],"id":1}',
+    "POST /api\n" . '[{"method":"peer","params":[],"id":2},{"method":"peer","params":[],"id":3}]',
+    "POST /api\n" . '{"method":"peer","params":[],"id":4}',
+]
+--- response_body_like eval
+[qr/^\{"id":1,"result":\["[^"]+"\]\}$/,
+ qr/^\[\{"id":2,"result":\["[^"]+"\]\},\{"id":3,"result":\["[^"]+"\]\}\]$/,
+ qr/^\{"id":4,"result":\["[^"]+"\]\}$/]
+
+
+
+=== TEST 22: a client that leaves in the middle of a batch does not hand its answers to the next request
+The batch gets the answer to add() at once; slow() is still waiting when
+the client goes away.  The upstream connection owes the rest of the
+batch, so it must not go back to the keepalive cache: the next request
+on it would read slow()'s late answer as its own.  release_after()
+answers only after the call it released, so on a reused connection that
+late answer is there first.  tnt1 keeps one connection, so the second
+request gets the very one the batch used if it was kept.
+--- http_config
+    upstream tnt1 {
+        server 127.0.0.1:$TEST_NGINX_TARANTOOL_PORT;
+        keepalive 1;
+    }
+    upstream tnt {
+        server 127.0.0.1:$TEST_NGINX_TARANTOOL_PORT;
+    }
+--- config
+    location /api { tnt_pass tnt1; }
+    location / {
+        tnt_http_rest_methods get;
+        tnt_pass tnt;
+    }
+--- init
+my $batch = '[{"method":"add","params":[1,2],"id":1},'
+          . '{"method":"slow","params":[],"id":2}]';
+my $s = main::http_send("POST /api HTTP/1.0\r\nHost: localhost\r\n"
+                        . "Content-Length: " . length($batch) . "\r\n\r\n$batch");
+main::read_until($s, qr/\[\{"id":1,"result":\[3\]\},/);
+main::wait_for('slow() to be waiting in Tarantool', sub {
+    my ($status, $body) = main::http_get('/waiting');
+    return $body eq '{"id":0,"result":[1]}';
+});
+close $s;
+main::wait_for('nginx to see the client go', sub {
+    main::error_log_has(qr/client prematurely closed connection/);
+});
+--- request
+POST /api
+{"method":"release_after","params":[],"id":3}
+--- response_body chomp
+{"id":3,"result":["released 1"]}
+
+
+
+=== TEST 23: a batch cut off by tnt_read_timeout does not hand its answers to the next request
+The same batch, but the client stays and nginx gives up on Tarantool.
+nginx itself drops an upstream connection that timed out, whatever the
+module says about keepalive; this holds that.
+--- http_config
+    upstream tnt1 {
+        server 127.0.0.1:$TEST_NGINX_TARANTOOL_PORT;
+        keepalive 1;
+    }
+--- config
+    location /cut {
+        tnt_read_timeout 1s;
+        tnt_pass tnt1;
+    }
+    location /api { tnt_pass tnt1; }
+--- init
+my $batch = '[{"method":"add","params":[1,2],"id":1},'
+          . '{"method":"slow","params":[],"id":2}]';
+my ($status, $body) = main::http_read(main::http_send(
+    "POST /cut HTTP/1.0\r\nHost: localhost\r\n"
+    . "Content-Length: " . length($batch) . "\r\n\r\n$batch"));
+die "the cut batch: $status $body\n" if $body ne '[{"id":1,"result":[3]},';
+--- request
+POST /api
+{"method":"release_after","params":[],"id":4}
+--- response_body chomp
+{"id":4,"result":["released 1"]}
+--- error_log
+upstream timed out
+--- no_error_log
+[alert]
+[crit]
+[BUG
+
+
+
+=== TEST 24: Tarantool restarted under a running nginx is reached again
 Before the restart a call leaves a connection in the keepalive pool;
 while Tarantool is down a request fails with 502 instead of hanging;
 after it is back the same nginx process answers from the new instance.

@@ -23,6 +23,15 @@
 
 ### Fixed
 
+- **A request could get the answer meant for another client.** The
+  module marked the upstream connection as reusable after any part of a
+  reply it had parsed. When a client went away in the middle of a batch,
+  nginx put the connection back into the `keepalive` cache while
+  Tarantool still owed it the rest of the batch, and the next request on
+  that connection, from whoever, read those late answers as its own. A
+  connection is kept now only when it has delivered every reply it owes
+  and nothing beyond. A read timeout in the middle of a reply was not
+  affected: nginx drops a connection that timed out by itself.
 - **An error from Tarantool could come back as something that is not
   JSON.** The message went out between two quotes exactly as Tarantool
   wrote it, and Tarantool's own messages quote names: a duplicate key

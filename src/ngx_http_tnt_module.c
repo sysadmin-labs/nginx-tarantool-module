@@ -2655,6 +2655,7 @@ ngx_http_tnt_filter(void *data, ssize_t bytes)
     ngx_http_request_t   *r = data;
     ngx_http_upstream_t  *u = r->upstream;
     ngx_buf_t            *b = &u->buffer;
+    ngx_http_tnt_ctx_t   *ctx;
 
     b->last = b->last + bytes;
 
@@ -2663,12 +2664,26 @@ ngx_http_tnt_filter(void *data, ssize_t bytes)
         rc = ngx_http_tnt_filter_reply(r, u, b);
         if (rc != NGX_AGAIN)
             break;
-        dd("Next message in same input buffer -- merge");
+        dd("Next message in same input buffer, merge");
     }
 
-    if (rc != NGX_ERROR) {
-      u->keepalive = 1;
-    }
+    /*
+     * The connection may serve the next request only once it has
+     * delivered every reply it owes and not a byte more.  keepalive used
+     * to be set after any chunk that parsed, so a client that went away
+     * in the middle of a batch left a connection in the keepalive cache
+     * that still owed the rest of the batch, and the next request on it
+     * read the late reply as its own: another client's data.  nginx
+     * consults the flag whenever the request ends, also when it ends
+     * early, so it has to be true only when it is.
+     */
+    ctx = ngx_http_get_module_ctx(r, ngx_http_tnt_module);
+
+    u->keepalive = rc != NGX_ERROR
+                   && u->length == 0
+                   && b->pos == b->last
+                   && ctx->state == READ_PAYLOAD
+                   && ctx->payload.p == &ctx->payload.mem[0];
 
     return rc;
 }
