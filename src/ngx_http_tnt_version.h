@@ -39,6 +39,6 @@
  * workflow runs.  It is written to the error log at every configuration
  * pass, so a stale one is what anybody reading that log believes.
  */
-#define NGX_HTTP_TNT_MODULE_VERSION_STRING "v2.8.1"
+#define NGX_HTTP_TNT_MODULE_VERSION_STRING "v2.8.2"
 
 #endif
