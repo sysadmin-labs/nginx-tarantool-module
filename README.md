@@ -213,7 +213,8 @@ above `tnt_select_limit_max` (100) is refused.
 
 The answer is `{"id": 0, "result": [...]}` with the tuples the operation
 returned: the selected ones, the inserted or replaced one, the old one
-for a delete, the new one for an update.
+for a delete, the new one for an update. An upsert returns none,
+`"result":[]`, whether it inserted or updated; a select shows which.
 
 `tnt_allowed_spaces 512,513` and `tnt_allowed_indexes 0,1` take numeric
 ids separated by commas; a name is refused when the configuration is

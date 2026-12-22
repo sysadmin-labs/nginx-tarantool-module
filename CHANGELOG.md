@@ -9,7 +9,7 @@
   space with a primary and a secondary index next to one guest may not
   read, and goes through nginx for JSON-RPC calls and batches, the REST
   form, CRUD through `tnt_select`, `tnt_insert`, `tnt_replace`,
-  `tnt_update` and `tnt_delete` on both indexes, `box.error` and
+  `tnt_update`, `tnt_upsert` and `tnt_delete` on both indexes, `box.error` and
   Tarantool's own errors, privileges, a slow function next to a location
   that has nothing to do with it, a read timeout, and Tarantool restarted
   under a running nginx. Until now no request of the suite got past

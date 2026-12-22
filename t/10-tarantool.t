@@ -558,7 +558,38 @@ GET /api/rest_fn
 
 
 
-=== TEST 20: a tuple that breaks the space format is Tarantool's error
+=== TEST 20: upsert inserts the tuple once, then applies its operations
+Tarantool answers an upsert with no tuple at all, so a select shows
+what it did.  The second and third upsert only add to the age; the name
+they carry is the one an insert would have used, and stays unused.  An
+operation without its kind never reaches Tarantool.
+--- config
+    location /users/get    { tnt_select 512 0 0 10 eq "id=%n"; tnt_pass tnt; }
+    location /users/upsert { tnt_upsert 512 "id=%n&name=%s&age=%n" "bump=%on"; tnt_pass tnt; }
+--- request eval
+[
+    "GET /users/upsert?id=7&name=gina&age=20&bump=%2B,3,1",
+    "GET /users/get?id=7",
+    "GET /users/upsert?id=7&name=other&age=99&bump=%2B,3,1",
+    "GET /users/upsert?id=7&name=other&age=99&bump=%2B,3,5",
+    "GET /users/get?id=7",
+    "GET /users/upsert?id=7&name=other&age=99&bump=3,5",
+]
+--- error_code eval
+[200, 200, 200, 200, 200, 400]
+--- response_body eval
+[
+    '{"id":0,"result":[]}',
+    '{"id":0,"result":[[7,"gina",20]]}',
+    '{"id":0,"result":[]}',
+    '{"id":0,"result":[]}',
+    '{"id":0,"result":[[7,"gina",26]]}',
+    q({"error":{"code":400,"message":"'bump=' is invalid. Operation type is expecting"}}),
+]
+
+
+
+=== TEST 21: a tuple that breaks the space format is Tarantool's error
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
 --- request
@@ -568,7 +599,7 @@ GET /users/insert?id=5&name=eve
 
 
 
-=== TEST 21: a form-encoded body fills the format instead of the query string
+=== TEST 22: a form-encoded body fills the format instead of the query string
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
     location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
@@ -581,7 +612,7 @@ Content-Type: application/x-www-form-urlencoded
 
 
 
-=== TEST 22: a space guest has no privilege on stays shut, even when nginx names it
+=== TEST 23: a space guest has no privilege on stays shut, even when nginx names it
 --- config
     location /secret { tnt_select 513 0 0 10 eq "id=%n"; tnt_pass tnt; }
 --- request
@@ -591,7 +622,7 @@ GET /secret?id=1
 
 
 
-=== TEST 23: the allow lists decide which space and index a request may name
+=== TEST 24: the allow lists decide which space and index a request may name
 The last id of a list used to be dropped, so "512" allowed no space
 at all and "0,1" only index 0.  A space on the list still answers to
 Tarantool's privileges: 513 is allowed in /two and refused by Tarantool.
@@ -628,7 +659,7 @@ Tarantool's privileges: 513 is allowed in /two and refused by Tarantool.
 
 
 
-=== TEST 24: a slow function does not hold up the rest of nginx
+=== TEST 25: a slow function does not hold up the rest of nginx
 The slow call is open in Tarantool for the whole block: it returns only
 when release() is called, which is the block's second request.  The
 first one goes to a location that has nothing to do with Tarantool.
@@ -651,7 +682,7 @@ main::wait_for('the slow call to be waiting in Tarantool', sub {
 
 
 
-=== TEST 25: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
+=== TEST 26: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
 The abandoned call is still waiting when release() runs, so release()
 counts it; the call after that gets its own result and not the
 abandoned one's.
@@ -684,7 +715,7 @@ abandoned one's.
 
 
 
-=== TEST 26: a connection that has delivered everything is used again
+=== TEST 27: a connection that has delivered everything is used again
 A single call, a batch and a single call again through an upstream that
 keeps one connection; Tarantool sees them all come in on the same one.
 --- http_config
@@ -707,7 +738,7 @@ keeps one connection; Tarantool sees them all come in on the same one.
 
 
 
-=== TEST 27: a client that leaves in the middle of a batch does not hand its answers to the next request
+=== TEST 28: a client that leaves in the middle of a batch does not hand its answers to the next request
 The batch gets the answer to add() at once; slow() is still waiting when
 the client goes away.  The upstream connection owes the rest of the
 batch, so it must not go back to the keepalive cache: the next request
@@ -751,7 +782,7 @@ POST /api
 
 
 
-=== TEST 28: a batch cut off by tnt_read_timeout does not hand its answers to the next request
+=== TEST 29: a batch cut off by tnt_read_timeout does not hand its answers to the next request
 The same batch, but the client stays and nginx gives up on Tarantool.
 nginx itself drops an upstream connection that timed out, whatever the
 module says about keepalive; this holds that.
@@ -787,7 +818,7 @@ upstream timed out
 
 
 
-=== TEST 29: Tarantool restarted under a running nginx is reached again
+=== TEST 30: Tarantool restarted under a running nginx is reached again
 Before the restart a call leaves a connection in the keepalive pool;
 while Tarantool is down a request fails with 502 instead of hanging;
 after it is back the same nginx process answers from the new instance.
