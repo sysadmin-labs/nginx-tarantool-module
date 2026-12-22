@@ -258,7 +258,38 @@ POST /api
 
 
 
-=== TEST 3: a batch is answered in order, in one array
+=== TEST 3: a double comes back as the same number
+"%f" made 0.1 into 0.100000 and -2.5e-7 into -0.000000, and printed
+1e300 as 301 digits past the end of the output buffer.
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"echo","params":[0.1,1.5,-2.5e-7,123456.789,1e300],"id":1}
+--- response_body chomp
+{"id":1,"result":[0.1,1.5,-2.5e-07,123456.789,1e+300]}
+
+
+
+=== TEST 4: a reply whose JSON is many times its msgpack still comes back whole
+A null is one byte of msgpack and five of JSON, a false one and six.
+Both used to run past the end of the output buffer.
+--- config
+    location /api { tnt_pass tnt; }
+--- request eval
+[
+    "POST /api\n" . '{"method":"echo","params":[' . join(',', ('null') x 100) . '],"id":1}',
+    "POST /api\n" . '{"method":"echo","params":[' . join(',', ('false') x 300) . '],"id":2}',
+]
+--- response_body eval
+[
+    '{"id":1,"result":[' . join(',', ('null') x 100) . ']}',
+    '{"id":2,"result":[' . join(',', ('false') x 300) . ']}',
+]
+
+
+
+=== TEST 5: a batch is answered in order, in one array
 --- config
     location /api { tnt_pass tnt; }
 --- request
@@ -269,7 +300,7 @@ POST /api
 
 
 
-=== TEST 4: JSON that does not parse never reaches Tarantool
+=== TEST 6: JSON that does not parse never reaches Tarantool
 --- config
     location /api { tnt_pass tnt; }
 --- request
@@ -281,7 +312,7 @@ POST /api
 
 
 
-=== TEST 5: box.error comes back as a JSON-RPC error, with HTTP 200
+=== TEST 7: box.error comes back as a JSON-RPC error, with HTTP 200
 The code is the IPROTO reply type negated: 0x8000 + 4242 = 37010.
 --- config
     location /api { tnt_pass tnt; }
@@ -294,7 +325,7 @@ POST /api
 
 
 
-=== TEST 6: a box.error message is escaped like any other string
+=== TEST 8: a box.error message is escaped like any other string
 Quotes, a backslash and a line break, which went out raw before and
 made the reply something no JSON parser takes.
 --- config
@@ -307,7 +338,7 @@ POST /api
 
 
 
-=== TEST 7: a function guest may not execute is refused by Tarantool
+=== TEST 9: a function guest may not execute is refused by Tarantool
 --- config
     location /api { tnt_pass tnt; }
 --- request
@@ -318,7 +349,7 @@ POST /api
 
 
 
-=== TEST 8: a function reaching into a space guest may not read gets an error, not data
+=== TEST 10: a function reaching into a space guest may not read gets an error, not data
 --- config
     location /api { tnt_pass tnt; }
 --- request
@@ -329,7 +360,7 @@ POST /api
 
 
 
-=== TEST 9: REST: the first path segment names the function, the request is its argument
+=== TEST 11: REST: the first path segment names the function, the request is its argument
 --- config
     location /rest_fn {
         tnt_http_rest_methods get;
@@ -343,7 +374,7 @@ GET /rest_fn/tail?x=42
 
 
 
-=== TEST 10: REST: the location prefix is not stripped, it is the function name
+=== TEST 12: REST: the location prefix is not stripped, it is the function name
 --- config
     location /api/ {
         tnt_http_rest_methods get;
@@ -356,7 +387,7 @@ GET /api/rest_fn
 
 
 
-=== TEST 11: CRUD through the directives, on both indexes
+=== TEST 13: CRUD through the directives, on both indexes
 --- config
     location /users/get     { tnt_select 512 0 0 10 eq "id=%n"; tnt_pass tnt; }
     location /users/by_age  { tnt_select 512 1 0 10 eq "age=%n"; tnt_pass tnt; }
@@ -394,7 +425,7 @@ GET /api/rest_fn
 
 
 
-=== TEST 12: select with a limit and an offset from the request, and the limit capped
+=== TEST 14: select with a limit and an offset from the request, and the limit capped
 --- config
     location /users/page {
         tnt_select_limit_max 2;
@@ -418,7 +449,7 @@ GET /api/rest_fn
 
 
 
-=== TEST 13: a tuple that breaks the space format is Tarantool's error
+=== TEST 15: a tuple that breaks the space format is Tarantool's error
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
 --- request
@@ -428,7 +459,7 @@ GET /users/insert?id=5&name=eve
 
 
 
-=== TEST 14: a form-encoded body fills the format instead of the query string
+=== TEST 16: a form-encoded body fills the format instead of the query string
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
     location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
@@ -441,7 +472,7 @@ Content-Type: application/x-www-form-urlencoded
 
 
 
-=== TEST 15: a space guest has no privilege on stays shut, even when nginx names it
+=== TEST 17: a space guest has no privilege on stays shut, even when nginx names it
 --- config
     location /secret { tnt_select 513 0 0 10 eq "id=%n"; tnt_pass tnt; }
 --- request
@@ -451,7 +482,7 @@ GET /secret?id=1
 
 
 
-=== TEST 16: a slow function does not hold up the rest of nginx
+=== TEST 18: a slow function does not hold up the rest of nginx
 The slow call is open in Tarantool for the whole block: it returns only
 when release() is called, which is the block's second request.  The
 first one goes to a location that has nothing to do with Tarantool.
@@ -474,7 +505,7 @@ main::wait_for('the slow call to be waiting in Tarantool', sub {
 
 
 
-=== TEST 17: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
+=== TEST 19: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
 The abandoned call is still waiting when release() runs, so release()
 counts it; the call after that gets its own result and not the
 abandoned one's.
@@ -507,7 +538,7 @@ abandoned one's.
 
 
 
-=== TEST 18: Tarantool restarted under a running nginx is reached again
+=== TEST 20: Tarantool restarted under a running nginx is reached again
 Before the restart a call leaves a connection in the keepalive pool;
 while Tarantool is down a request fails with 502 instead of hanging;
 after it is back the same nginx process answers from the new instance.

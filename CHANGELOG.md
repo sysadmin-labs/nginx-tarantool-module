@@ -30,6 +30,22 @@
   "users"`. A `box.error` reason with a quote, a backslash or a line
   break did the same. The message is escaped like every other string of
   the reply now.
+- **A reply could be written past the end of its buffer, and the bytes
+  behind it sent to the client.** The JSON for a reply goes into a buffer
+  of `tnt_out_multiplier` times the msgpack, but JSON can be six times
+  larger: a null is one byte of msgpack and `null,` five of JSON. The
+  encoder checked the room for each value and then wrote the `,` or `]`
+  after it against a count taken before it, so an echo of 100 nulls ran
+  past the end and the response carried heap memory; 300 falses made the
+  module give up and cut the response off. The buffer now starts at
+  `tnt_out_multiplier` times the reply and doubles up to eight times when
+  the JSON needs it, every write is held to the room that is left, and a
+  batch keeps back the byte for the separator after each reply.
+- **Doubles came back with six decimals.** They were printed with `%f`:
+  0.1 became 0.100000, -2.5e-7 became -0.000000, and 1e300 a 301-digit
+  number written past the end of the buffer. They are printed in the
+  shortest form that reads back as the same value now, `0.1`, `-2.5e-07`,
+  `1e+300`.
 - **Length fields were stored through misaligned `uint32_t` pointers.**
   The request builder and the transcoder patched a msgpack length into
   place with `*(uint32_t *) p = mp_bswap_u32(n)` at addresses that are

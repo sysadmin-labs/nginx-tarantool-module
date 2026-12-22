@@ -888,8 +888,14 @@ tp2json_free(void *ctx_)
     tc->mf.free(tc->mf.ctx, ctx);
 }
 
-#define OOM_TP2JSON \
-    say_error_r(ctx, -32603,  "json formatter: not enoght memory")
+/*
+ * output_full tells the caller that the reply did not fit, as opposed to
+ * a reply that is broken, so that it can try again with more room.
+ */
+#define OOM_TP2JSON do { \
+    ctx->tc->output_full = 1; \
+    say_error_r(ctx, -32603,  "json formatter: not enoght memory"); \
+} while (0)
 
 #define APPEND_STR(str) do { \
         if (unlikely(!append_str(&ctx->pos, &len, str, sizeof(str) - 1))) \
@@ -900,6 +906,57 @@ tp2json_free(void *ctx_)
         if (unlikely(!append_ch(&ctx->pos, &len, ch))) \
             OOM_TP2JSON; \
     } while (0)
+
+/*
+ * Print into the output and advance only past what fitted.  A plain
+ * "pos += snprintf(...)" advances by what the text would have needed, so
+ * a value that did not fit left pos behind the end of the buffer.
+ */
+static bool
+tp2json_printf(tp2json_t *ctx, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    size_t room = ctx->end - ctx->pos;
+
+    va_start(ap, fmt);
+    n = vsnprintf(ctx->pos, room, fmt, ap);
+    va_end(ap);
+
+    if (n < 0 || (size_t) n >= room)
+        return false;
+
+    ctx->pos += n;
+    return true;
+}
+
+/*
+ * A double in the shortest form that reads back as the same value.  "%f"
+ * gave six decimals whatever the value, so 0.1234567 came back as
+ * 0.123457 and 1e300 as a 301-digit number, printed past the end of
+ * the output buffer, see tp2json_printf().  A float is held to the
+ * precision it has, so 0.1f is 0.1 and not 0.100000001490116.
+ */
+static bool
+tp2json_double(tp2json_t *ctx, double v, bool single)
+{
+    char buf[32];
+    int prec, last;
+
+    prec = single ? 6 : 15;
+    last = single ? 9 : 17;
+
+    for ( ;; ) {
+        snprintf(buf, sizeof(buf), "%.*g", prec, v);
+        if (prec == last)
+            break;
+        if (single ? strtof(buf, NULL) == (float) v : strtod(buf, NULL) == v)
+            break;
+        ++prec;
+    }
+
+    return tp2json_printf(ctx, "%s", buf);
+}
 
 static enum tt_result
 tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
@@ -922,26 +979,20 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         /* Well. I think this is okay. Are you agree? [
          */
     case MP_UINT:
-        if (unlikely(len < sizeof("18446744073709551615") - 1))
+        if ((ctx->state & (TYPE_MAP | TYPE_KEY)) == (TYPE_MAP | TYPE_KEY)) {
+            if (!tp2json_printf(ctx, "\"%" PRIu64 "\"", mp_decode_uint(beg)))
+                OOM_TP2JSON;
+        } else if (!tp2json_printf(ctx, "%" PRIu64, mp_decode_uint(beg))) {
             OOM_TP2JSON;
-
-        if ((ctx->state & (TYPE_MAP | TYPE_KEY)) == (TYPE_MAP | TYPE_KEY))
-            ctx->pos += snprintf(ctx->pos, len, "\"%" PRIu64 "\"",
-                                 mp_decode_uint(beg));
-        else
-            ctx->pos += snprintf(ctx->pos, len, "%" PRIu64,
-                                 mp_decode_uint(beg));
+        }
         break;
     case MP_INT:
-        if (unlikely(len < sizeof("18446744073709551615") - 1))
+        if ((ctx->state & (TYPE_MAP | TYPE_KEY)) == (TYPE_MAP | TYPE_KEY)) {
+            if (!tp2json_printf(ctx, "\"%" PRId64 "\"", mp_decode_int(beg)))
+                OOM_TP2JSON;
+        } else if (!tp2json_printf(ctx, "%" PRId64, mp_decode_int(beg))) {
             OOM_TP2JSON;
-
-        if ((ctx->state & (TYPE_MAP | TYPE_KEY)) == (TYPE_MAP | TYPE_KEY))
-            ctx->pos += snprintf(ctx->pos, len, "\"%" PRId64 "\"",
-                                 mp_decode_int(beg));
-        else
-            ctx->pos += snprintf(ctx->pos, len, "%" PRId64,
-                                 mp_decode_int(beg));
+        }
         break;
         /** ]
          */
@@ -951,6 +1002,7 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         const char *str = mp_decode_str(beg, &str_len);
         const char *emsg = json_encode_string_ns(&ctx->pos, len, str, str_len);
         if (emsg) {
+            ctx->tc->output_full = 1;
             say_error_(ctx->tc, -32603, emsg, strlen(emsg));
             return TP_TRANSCODE_ERROR;
         }
@@ -962,6 +1014,7 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         const char *bin = mp_decode_bin(beg, &bin_len);
         const char *emsg = json_encode_string_ns(&ctx->pos, len, bin, bin_len);
         if (emsg) {
+            ctx->tc->output_full = 1;
             say_error_(ctx->tc, -32603, emsg, strlen(emsg));
             return TP_TRANSCODE_ERROR;
         }
@@ -991,6 +1044,13 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
                 rc = tp2json_transcode_internal(ctx, beg, end);
                 if (rc != TP_TRANSCODE_OK)
                     return rc;
+                /*
+                 * The element moved ctx->pos on, so what is left is
+                 * counted again.  Kept from before the element, len
+                 * let the next ',' or the ']' be written past the end
+                 * of the buffer, and from there on every element was.
+                 */
+                len = ctx->end - ctx->pos;
             }
             APPEND_CH(']');
         }
@@ -1016,6 +1076,7 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
             rc = tp2json_transcode_internal(ctx, beg, end);
             if (rc != TP_TRANSCODE_OK)
                 return rc;
+            len = ctx->end - ctx->pos;
 
             ctx->state &= ~TYPE_KEY;
 
@@ -1023,6 +1084,7 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
             rc = tp2json_transcode_internal(ctx, beg, end);
             if (rc != TP_TRANSCODE_OK)
                 return rc;
+            len = ctx->end - ctx->pos;
         }
         APPEND_CH('}');
 
@@ -1038,14 +1100,12 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         }
         break;
     case MP_FLOAT:
-        if (unlikely(len < 7))
+        if (!tp2json_double(ctx, mp_decode_float(beg), true))
             OOM_TP2JSON;
-        ctx->pos += snprintf(ctx->pos, len, "%f", mp_decode_float(beg));
         break;
     case MP_DOUBLE:
-        if (unlikely(len < 15))
+        if (!tp2json_double(ctx, mp_decode_double(beg), false))
             OOM_TP2JSON;
-        ctx->pos += snprintf(ctx->pos, len, "%f", mp_decode_double(beg));
         break;
     case MP_EXT:
     default:
@@ -1057,29 +1117,6 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
     return TP_TRANSCODE_OK;
 
 #undef PUT_CHAR
-}
-
-/*
- * Print into the output and advance only past what fitted.  A plain
- * "pos += snprintf(...)" advances by what the text would have needed, so
- * a value that did not fit left pos behind the end of the buffer.
- */
-static bool
-tp2json_printf(tp2json_t *ctx, const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-    size_t room = ctx->end - ctx->pos;
-
-    va_start(ap, fmt);
-    n = vsnprintf(ctx->pos, room, fmt, ap);
-    va_end(ap);
-
-    if (n < 0 || (size_t) n >= room)
-        return false;
-
-    ctx->pos += n;
-    return true;
 }
 
 static enum tt_result
@@ -1120,6 +1157,7 @@ tp_reply2json_transcode(void *ctx_, const char *in, size_t in_size)
                                      ctx->r.error,
                                      ctx->r.error_end - ctx->r.error);
         if (emsg) {
+            ctx->tc->output_full = 1;
             say_error_(ctx->tc, -32603, emsg, strlen(emsg));
             goto error_exit;
         }

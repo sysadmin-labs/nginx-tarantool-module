@@ -108,6 +108,9 @@ typedef struct tp_transcode {
   char *errmsg;
   int errcode;
 
+  /* set when a reply did not fit into the output, see tp2json */
+  int output_full;
+
   const char *method;
   size_t method_len;
 

@@ -215,6 +215,13 @@ typedef struct {
 } ngx_http_tnt_loc_conf_t;
 
 
+/** How far the JSON buffer for one reply may grow, in replies: six
+ *  bytes of JSON for one byte of msgpack is the most there is, and the
+ *  reply's overhead comes on top.  See ngx_http_tnt_send_reply().
+ */
+#define NGX_HTTP_TNT_OUT_GROWTH  8
+
+
 /** Upstream states
  */
 enum ctx_state {
@@ -2368,45 +2375,76 @@ ngx_http_tnt_send_reply(ngx_http_request_t *r, ngx_http_upstream_t *u,
     ngx_int_t               rc;
     ngx_http_tnt_loc_conf_t *tlcf;
     ngx_buf_t               *output;
-    size_t                  output_size;
+    size_t                  output_size, base_size;
 
     tlcf = ngx_http_get_module_loc_conf(r, ngx_http_tnt_module);
 
-    output_size =
-        (ctx->tp_cache->end - ctx->tp_cache->start + ngx_http_tnt_overhead())
-        * tlcf->out_multiplier;
-    output = ngx_http_tnt_create_mem_buf(r, u, output_size);
-    if (output == NULL) {
-        return NGX_ERROR;
+    /*
+     * JSON takes more room than the msgpack it comes from, up to six
+     * bytes for one: a false in an array is "false,".  The buffer starts
+     * at tnt_out_multiplier times the reply and is doubled while the JSON
+     * does not fit, up to NGX_HTTP_TNT_OUT_GROWTH times, which holds any
+     * reply.  Before, a reply that did not fit was cut off mid-response,
+     * or, worse, written past the end of the buffer.
+     */
+    base_size = ctx->tp_cache->end - ctx->tp_cache->start
+                + ngx_http_tnt_overhead();
+    output_size = base_size * tlcf->out_multiplier;
+
+    for ( ;; ) {
+
+        output = ngx_http_tnt_create_mem_buf(r, u, output_size);
+        if (output == NULL) {
+            return NGX_ERROR;
+        }
+
+        if (ctx->batch_size > 0
+            && ctx->rest_batch_size == ctx->batch_size)
+        {
+            *output->pos = '[';
+            ++output->pos;
+        }
+
+        /*
+         * One byte is kept back for the ',' or ']' a batch puts after
+         * this reply; it used to be written at output->last whether or
+         * not the reply had filled the buffer to the end.
+         */
+        tp_transcode_init_args_t args = {
+            .output = (char *) output->pos,
+            .output_size = output->end - output->pos - 1,
+            .method = NULL, .method_len = 0,
+            .codec = TP_REPLY_TO_JSON,
+            .mf = NULL
+        };
+
+        rc = tp_transcode_init(&tc, &args);
+        if (rc == TP_TRANSCODE_ERROR) {
+            ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
+                    "[BUG] failed to call tp_transcode_init(output)");
+            return NGX_ERROR;
+        }
+
+        tp_reply_to_json_set_options(&tc,
+                tlcf->pure_result == NGX_TNT_CONF_ON,
+                tlcf->multireturn_skip_count);
+
+        rc = tp_transcode(&tc, (char *)ctx->tp_cache->start,
+                          ctx->tp_cache->end - ctx->tp_cache->start);
+
+        if (rc != TP_TRANSCODE_ERROR || !tc.output_full
+            || output_size >= base_size * NGX_HTTP_TNT_OUT_GROWTH)
+        {
+            break;
+        }
+
+        tp_transcode_free(&tc);
+        ngx_pfree(r->pool, output->start);
+        ngx_pfree(r->pool, output);
+
+        output_size *= 2;
     }
 
-    if (ctx->batch_size > 0
-        && ctx->rest_batch_size == ctx->batch_size)
-    {
-        *output->pos = '[';
-        ++output->pos;
-    }
-
-    tp_transcode_init_args_t args = {
-        .output = (char *) output->pos,
-        .output_size = output->end - output->pos,
-        .method = NULL, .method_len = 0,
-        .codec = TP_REPLY_TO_JSON,
-        .mf = NULL
-    };
-
-    rc = tp_transcode_init(&tc, &args);
-    if (rc == TP_TRANSCODE_ERROR) {
-        ngx_log_error(NGX_LOG_CRIT, r->connection->log, 0,
-                "[BUG] failed to call tp_transcode_init(output)");
-        return NGX_ERROR;
-    }
-
-    tp_reply_to_json_set_options(&tc, tlcf->pure_result == NGX_TNT_CONF_ON,
-            tlcf->multireturn_skip_count);
-
-    rc = tp_transcode(&tc, (char *)ctx->tp_cache->start,
-                      ctx->tp_cache->end - ctx->tp_cache->start);
     if (rc != TP_TRANSCODE_ERROR) {
 
         /* Finishing */
