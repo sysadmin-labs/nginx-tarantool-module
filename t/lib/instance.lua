@@ -12,6 +12,10 @@
 -- greeting and for nothing else.
 
 local fiber = require('fiber')
+local decimal = require('decimal')
+local datetime = require('datetime')
+local json = require('json')
+local uuid = require('uuid')
 
 local listen = assert(os.getenv('TNT_LISTEN'), 'TNT_LISTEN is not set')
 local workdir = assert(os.getenv('TNT_WORKDIR'), 'TNT_WORKDIR is not set')
@@ -97,6 +101,24 @@ end
 
 function functions.table_key()
     return setmetatable({[{1, 2}] = 'x'}, map)
+end
+
+-- Values of Tarantool's msgpack extensions, and what Tarantool's own
+-- json.encode() makes of them, which is what the test holds nginx to.
+function functions.ext_values()
+    local values = {
+        decimal.new('-1.50'), decimal.new('0'), decimal.new('-0'),
+        decimal.new('1e3'), decimal.new('0.0000001'), decimal.new('0.000001'),
+        decimal.new('123456789012345678901234567890.12345678'),
+        decimal.new('1.2345e20'), decimal.new('-12.3e-8'),
+        decimal.new('99999999999999999999999999999999999999'),
+        uuid.fromstr('6d6f2c9e-6e2a-4a4c-9b1e-0123456789ab'),
+    }
+    return values, json.encode(values)
+end
+
+function functions.a_datetime()
+    return {1, datetime.new({year = 2026, month = 12, day = 22}), 2}
 end
 
 -- Which connection the call came in on, as Tarantool sees its far end.

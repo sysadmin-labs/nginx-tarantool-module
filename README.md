@@ -77,6 +77,13 @@ value. JSON has no infinity and no NaN, so those are written as `null`,
 as `JSON.stringify()` does; a function that needs to tell them apart
 returns them as strings.
 
+Tarantool's decimal and uuid come back as strings, in the text its own
+`json.encode()` gives them: `"-1.50"`, `"1E-7"`,
+`"6d6f2c9e-6e2a-4a4c-9b1e-0123456789ab"`. Its other extension types,
+datetime, interval and error objects among them, are not rebuilt here;
+a result holding one is answered with a JSON-RPC error that names the
+type, and the function converts it, with `tostring()` for instance.
+
 A JSON key is always a string. A map key that is a number, a boolean or
 nil is written as a string of what it would be as a value, so
 `{[5] = 'x', [true] = 'y'}` comes back as `{"5":"x","true":"y"}`. A map

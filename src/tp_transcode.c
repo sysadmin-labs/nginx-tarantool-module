@@ -968,6 +968,180 @@ tp2json_double(tp2json_t *ctx, double v, bool single)
     return tp2json_printf(ctx, "%s", buf);
 }
 
+/*
+ * Tarantool's msgpack extensions, numbered as in its
+ * mp_extension_types.h.  Only the first two have a form here.
+ */
+enum {
+    TNT_MP_DECIMAL = 1,
+    TNT_MP_UUID = 2,
+    TNT_MP_ERROR = 3,
+    TNT_MP_DATETIME = 4,
+    TNT_MP_INTERVAL = 6
+};
+
+/* The header of an ext value: its type and where its data is. */
+static bool
+tp2json_ext(const char **p, const char *end, int8_t *type,
+            const char **data, uint32_t *len)
+{
+    const char *q = *p;
+    uint32_t n;
+
+    if (q >= end)
+        return false;
+
+    switch ((uint8_t) *q++) {
+    case 0xd4: n = 1; break;
+    case 0xd5: n = 2; break;
+    case 0xd6: n = 4; break;
+    case 0xd7: n = 8; break;
+    case 0xd8: n = 16; break;
+    case 0xc7:
+        if (end - q < 1)
+            return false;
+        n = mp_load_u8(&q);
+        break;
+    case 0xc8:
+        if (end - q < 2)
+            return false;
+        n = mp_load_u16(&q);
+        break;
+    case 0xc9:
+        if (end - q < 4)
+            return false;
+        n = mp_load_u32(&q);
+        break;
+    default:
+        return false;
+    }
+
+    if (end - q < 1 || (uint32_t) (end - q - 1) < n)
+        return false;
+
+    *type = (int8_t) *q++;
+    *data = q;
+    *len = n;
+    *p = q + n;
+    return true;
+}
+
+/*
+ * A decimal as the text Tarantool itself gives it, tostring() and
+ * json.encode() alike: the scale as a msgpack integer, then packed BCD
+ * with the sign in the last nibble, written the way decNumber writes a
+ * number, plain while the exponent is not positive and the adjusted
+ * exponent not below -6, else with an exponent: -1.50, 0.000001, 1E-7,
+ * 1.2345E+20.
+ */
+static bool
+tp2json_decimal(tp2json_t *ctx, const char *d, uint32_t n)
+{
+    char digits[80], text[128];
+    const char *e = d + n, *q = d;
+    const char *dig;
+    int64_t scale, exponent, adjusted;
+    int ndig = 0, nibbles, i, pos;
+    bool negative;
+    uint8_t sign;
+    char *t = text;
+
+    if (mp_check(&q, e) != 0)
+        return false;
+
+    q = d;
+    if (mp_typeof(*q) == MP_UINT) {
+        uint64_t u = mp_decode_uint(&q);
+        if (u > 1000)
+            return false;
+        scale = (int64_t) u;
+    } else if (mp_typeof(*q) == MP_INT) {
+        scale = mp_decode_int(&q);
+        if (scale < -1000)
+            return false;
+    } else {
+        return false;
+    }
+
+    nibbles = 2 * (int) (e - q);
+    if (nibbles < 2 || nibbles - 1 > (int) sizeof(digits))
+        return false;
+
+    for (i = 0; i < nibbles - 1; i++) {
+        uint8_t b = (uint8_t) q[i / 2];
+        uint8_t v = (i % 2) ? (b & 0x0f) : (b >> 4);
+        if (v > 9)
+            return false;
+        digits[ndig++] = '0' + v;
+    }
+
+    sign = (uint8_t) q[(nibbles - 1) / 2] & 0x0f;
+    if (sign < 0x0a)
+        return false;
+    negative = sign == 0x0b || sign == 0x0d;
+
+    dig = digits;
+    while (ndig > 1 && *dig == '0') {
+        ++dig;
+        --ndig;
+    }
+
+    exponent = -scale;
+    adjusted = exponent + ndig - 1;
+
+    if (negative)
+        *t++ = '-';
+
+    if (exponent <= 0 && adjusted >= -6) {
+        pos = ndig + (int) exponent;
+        if (exponent == 0) {
+            memcpy(t, dig, ndig);
+            t += ndig;
+        } else if (pos > 0) {
+            memcpy(t, dig, pos);
+            t += pos;
+            *t++ = '.';
+            memcpy(t, dig + pos, ndig - pos);
+            t += ndig - pos;
+        } else {
+            *t++ = '0';
+            *t++ = '.';
+            for (i = 0; i < -pos; i++)
+                *t++ = '0';
+            memcpy(t, dig, ndig);
+            t += ndig;
+        }
+        *t = '\0';
+    } else {
+        *t++ = dig[0];
+        if (ndig > 1) {
+            *t++ = '.';
+            memcpy(t, dig + 1, ndig - 1);
+            t += ndig - 1;
+        }
+        snprintf(t, text + sizeof(text) - t, "E%c%lld",
+                 adjusted < 0 ? '-' : '+',
+                 (long long) (adjusted < 0 ? -adjusted : adjusted));
+    }
+
+    return tp2json_printf(ctx, "\"%s\"", text);
+}
+
+static bool
+tp2json_uuid(tp2json_t *ctx, const char *d, uint32_t n)
+{
+    const unsigned char *u = (const unsigned char *) d;
+
+    if (n != 16)
+        return false;
+
+    return tp2json_printf(ctx,
+        "\"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+        "%02x%02x%02x%02x%02x%02x\"",
+        u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
+        u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+}
+
 static enum tt_result
 tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
 {
@@ -1149,8 +1323,53 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
             OOM_TP2JSON;
         break;
     case MP_EXT:
+    {
+        /*
+         * An ext value used to be stepped over without a word, so
+         * [1, decimal, uuid, 2] came out as [1,,,2].  Decimal and uuid
+         * are written as strings, the text Tarantool's own json.encode()
+         * gives them.  The rest have forms of their own that are not
+         * rebuilt here, and are refused with their name.
+         */
+        int8_t ext_type;
+        const char *ext;
+        uint32_t ext_len;
+        char why[128];
+        const char *name;
+
+        if (!tp2json_ext(beg, end, &ext_type, &ext, &ext_len))
+            say_error_r(ctx, -32603, "json formatter: a broken ext value");
+
+        if (ext_type == TNT_MP_DECIMAL || ext_type == TNT_MP_UUID) {
+            if (ctx->end - ctx->pos < 128)
+                OOM_TP2JSON;
+            if (!(ext_type == TNT_MP_DECIMAL
+                  ? tp2json_decimal(ctx, ext, ext_len)
+                  : tp2json_uuid(ctx, ext, ext_len)))
+            {
+                say_error_r(ctx, -32603, "json formatter: a broken ext value");
+            }
+            break;
+        }
+
+        switch (ext_type) {
+        case TNT_MP_ERROR:    name = "an error object"; break;
+        case TNT_MP_DATETIME: name = "a datetime"; break;
+        case TNT_MP_INTERVAL: name = "an interval"; break;
+        default:              name = NULL; break;
+        }
+
+        if (name != NULL) {
+            snprintf(why, sizeof(why), "json formatter: %s has no JSON "
+                     "form here, convert it in the function", name);
+        } else {
+            snprintf(why, sizeof(why), "json formatter: msgpack ext type %d "
+                     "has no JSON form here", (int) ext_type);
+        }
+        say_error_(ctx->tc, -32603, why, strlen(why));
+        return TP_TRANSCODE_ERROR;
+    }
     default:
-        /* TODO What should I do here? */
         mp_next(beg);
         break;
     }

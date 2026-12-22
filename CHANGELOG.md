@@ -50,6 +50,13 @@
   `tnt_out_multiplier` times the reply and doubles up to eight times when
   the JSON needs it, every write is held to the room that is left, and a
   batch keeps back the byte for the separator after each reply.
+- **Decimals, uuids and datetimes vanished from the reply.** A value of
+  one of Tarantool's msgpack extensions was stepped over without a word,
+  so `{1, decimal, uuid, 2}` came back as `[1,,,2]`. Decimal and uuid are
+  written as strings now, in the text Tarantool's own `json.encode()`
+  gives them. The other extension types, datetime, interval and error
+  objects among them, are answered with a JSON-RPC error that names the
+  type.
 - **A map key that was not a string made the reply invalid JSON.**
   Integer keys were quoted, but booleans, doubles and nil were not, and
   after a nested map not even integers, because the end of the inner map
