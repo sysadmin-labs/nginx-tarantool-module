@@ -1,4 +1,4 @@
-# What is here, and what is missing
+# What is here
 
 `build.sh`, `apt-get.sh`, `fetch-verify.sh` and `msgpuck.sh` set up a
 build. `tarantool.sh` fetches the Tarantool the live tests talk to: the
@@ -18,8 +18,12 @@ skips itself; the Ubuntu workflows set `TEST_NGINX_TARANTOOL_REQUIRED`,
 so there a missing Tarantool fails the job instead. The FreeBSD run does
 not fetch one, and there the file is skipped.
 
-**There is no reload gate yet.** A reload test has to ask the module a
-question only it can answer, which with a Tarantool at hand is now
-possible: a call before `nginx -s reload` and one after, on the new
-workers. It has not been written, so the reload workflow is absent
-rather than present and passing on something it does not check.
+**`reload.sh` reloads nginx eight times in a row** and holds it to what
+a reload must not leave behind: a worker generation that does not drain,
+a descriptor the master keeps, a worker that died. `reload.conf` is the
+part that is this module's: it starts the same Tarantool with
+`t/lib/instance.lua`, and the probe after every reload asks it through
+nginx for a JSON-RPC call and for a select whose format the new cycle
+compiled, each answer checked whole. The upstream keeps connections, so
+every generation holds some of its own that have to go with it. The
+reload workflow runs it against the static and the loadable build.

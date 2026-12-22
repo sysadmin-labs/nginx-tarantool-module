@@ -5,6 +5,7 @@
 [![CodeQL][codeql-badge]][codeql-link]
 [![A/UBSan][sanitizers-badge]][sanitizers-link]
 [![Valgrind][valgrind-badge]][valgrind-link]
+[![Reload][reload-badge]][reload-link]
 [![FreeBSD][freebsd-badge]][freebsd-link]
 
 [build-test-badge]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/build-test.yml/badge.svg
@@ -17,6 +18,8 @@
 [sanitizers-link]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/sanitizers.yml
 [valgrind-badge]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/valgrind.yml/badge.svg
 [valgrind-link]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/valgrind.yml
+[reload-badge]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/reload.yml/badge.svg
+[reload-link]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/reload.yml
 [freebsd-badge]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/freebsd.yml/badge.svg
 [freebsd-link]: https://github.com/sysadmin-labs/nginx-tarantool-module/actions/workflows/freebsd.yml
 
@@ -255,6 +258,13 @@ CRUD through the directives, errors from Tarantool, privileges, a slow
 function next to an independent location, a read timeout, and a
 Tarantool restarted under a running nginx. Without
 `TEST_NGINX_TARANTOOL` the file is skipped.
+
+`ci/reload.sh /tmp/nginx-test/sbin/nginx` reloads nginx eight times in a
+row with that same Tarantool behind it and after every reload asks the
+module for a JSON-RPC call and for a select through a format the new
+cycle compiled; it also watches that every old worker generation drains
+and that the master keeps no descriptor. `RELOAD_TARANTOOL` names the
+binary, else it fetches one through `ci/tarantool.sh`.
 
 ## License
 

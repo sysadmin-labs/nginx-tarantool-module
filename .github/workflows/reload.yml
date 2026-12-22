@@ -1,0 +1,63 @@
+name: Reload
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Monday morning, so a new nginx release that breaks the module shows
+    # up here and not in somebody's build
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reload:
+    name: eight reloads in a row, ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A module that allocates or opens something per cycle and never gives
+    # it back is invisible in normal use: nothing fails, nothing is logged,
+    # and the process grows by one cycle's worth on every reload.  A test
+    # suite cannot see it, because a suite starts nginx once.  The probe
+    # goes through a real Tarantool, so every worker generation holds
+    # upstream connections that have to go away with it.
+
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [static, dynamic]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          test-nginx: 'false'
+
+      - name: Build msgpuck, which apt does not have
+        run: ci/msgpuck.sh
+
+      - name: Fetch Tarantool
+        run: |
+          # an assignment first, so a failed fetch fails the step; inside
+          # the echo its status would be lost
+          bin=$(ci/tarantool.sh)
+          echo "RELOAD_TARANTOOL=$bin" >> "$GITHUB_ENV"
+
+      - name: Build nginx
+        env:
+          BUILD: ${{ matrix.build }}
+        run: |
+          . .github/versions.env
+          if [ "$BUILD" = dynamic ]; then
+            ci/build.sh "$NGINX_VERSION" "$HOME/nginx" dynamic
+            echo "RELOAD_LOAD_MODULE=$(ls "$HOME"/nginx/modules/ngx_http_tnt_module.so)" >> "$GITHUB_ENV"
+          else
+            ci/build.sh "$NGINX_VERSION" "$HOME/nginx"
+          fi
+
+      - name: Reload and look for what a reload leaks
+        run: ci/reload.sh "$HOME/nginx/sbin/nginx"
