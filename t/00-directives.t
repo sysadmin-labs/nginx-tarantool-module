@@ -80,8 +80,8 @@ ok
 --- config
     location /t {
         tnt_pass            tnt;
-        tnt_allowed_spaces  "users,sessions";
-        tnt_allowed_indexes "primary,secondary";
+        tnt_allowed_spaces  512,513;
+        tnt_allowed_indexes 0,1;
     }
     location /ok { return 200 "ok\n"; }
 --- request
@@ -91,7 +91,20 @@ ok
 
 
 
-=== TEST 5: an unknown REST method is refused
+=== TEST 5: the allow lists take ids, a name is refused
+A name used to go through atoi() and allow space 0.
+--- http_config
+    upstream tnt { server 127.0.0.1:3301; }
+--- config
+    location /t {
+        tnt_pass            tnt;
+        tnt_allowed_spaces  "users,sessions";
+    }
+--- must_die
+
+
+
+=== TEST 6: an unknown REST method is refused
 --- http_config
     upstream tnt { server 127.0.0.1:3301; }
 --- config
@@ -103,7 +116,7 @@ ok
 
 
 
-=== TEST 6: a request without a backend fails, it does not crash
+=== TEST 7: a request without a backend fails, it does not crash
 --- http_config
     upstream tnt { server 127.0.0.1:1; }
 --- config

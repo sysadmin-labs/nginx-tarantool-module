@@ -482,7 +482,44 @@ GET /secret?id=1
 
 
 
-=== TEST 18: a slow function does not hold up the rest of nginx
+=== TEST 18: the allow lists decide which space and index a request may name
+The last id of a list used to be dropped, so "512" allowed no space
+at all and "0,1" only index 0.  A space on the list still answers to
+Tarantool's privileges: 513 is allowed in /two and refused by Tarantool.
+--- config
+    location /one {
+        tnt_allowed_spaces 512;
+        tnt_allowed_indexes 0,1;
+        tnt_select off off 0 10 eq "space=%%space_id&index=%%idx_id&key=%n";
+        tnt_pass tnt;
+    }
+    location /two {
+        tnt_allowed_spaces 512,513;
+        tnt_select off 0 0 10 eq "space=%%space_id&key=%n";
+        tnt_pass tnt;
+    }
+--- request eval
+[
+    "GET /one?space=512&index=0&key=1",
+    "GET /one?space=512&index=1&key=25",
+    "GET /one?space=513&index=0&key=1",
+    "GET /one?space=512&index=2&key=1",
+    "GET /two?space=513&key=1",
+]
+--- error_code eval
+[200, 200, 400, 400, 200]
+--- response_body eval
+[
+    '{"id":0,"result":[[1,"alice",30]]}',
+    '{"id":0,"result":[[2,"bob",25],[3,"carol",25]]}',
+    q({"error":{"code":405,"message":"The input has been reached limits, consider increasing server's settings 'tnt_select_limit_max', 'tnt_allowed_spaces', 'tnt_allowed_indexes'"}}),
+    q({"error":{"code":405,"message":"The input has been reached limits, consider increasing server's settings 'tnt_select_limit_max', 'tnt_allowed_spaces', 'tnt_allowed_indexes'"}}),
+    q({"id":0,"error":{"message":"Read access to space 'secret' is denied for user 'guest'","code":-32810}}),
+]
+
+
+
+=== TEST 19: a slow function does not hold up the rest of nginx
 The slow call is open in Tarantool for the whole block: it returns only
 when release() is called, which is the block's second request.  The
 first one goes to a location that has nothing to do with Tarantool.
@@ -505,7 +542,7 @@ main::wait_for('the slow call to be waiting in Tarantool', sub {
 
 
 
-=== TEST 19: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
+=== TEST 20: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
 The abandoned call is still waiting when release() runs, so release()
 counts it; the call after that gets its own result and not the
 abandoned one's.
@@ -538,7 +575,7 @@ abandoned one's.
 
 
 
-=== TEST 20: Tarantool restarted under a running nginx is reached again
+=== TEST 21: Tarantool restarted under a running nginx is reached again
 Before the restart a call leaves a connection in the keepalive pool;
 while Tarantool is down a request fails with 502 instead of hanging;
 after it is back the same nginx process answers from the new instance.

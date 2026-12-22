@@ -116,11 +116,11 @@ The ones that decide the shape of a setup:
 |`tnt_http_rest_methods`|which reach the REST form|
 |`tnt_method`|a fixed method name, so the client does not choose|
 |`tnt_pass_http_request`|what of the request is handed over: `parse_args`, `parse_urlencoded`, `pass_body`, `pass_headers_out`, `pass_subrequest_uri`|
-|`tnt_allowed_spaces`, `tnt_allowed_indexes`|the spaces and indexes a client may name|
+|`tnt_allowed_spaces`, `tnt_allowed_indexes`|the space and index ids a CRUD request may name|
 |`tnt_multireturn_skip_count`|how much of a multi-value return to drop|
 
 `tnt_allowed_spaces` and `tnt_allowed_indexes` are worth setting whenever
-a client can name a space itself. The `tnt_select`, `tnt_insert`,
+a client can name a space itself, see below. The `tnt_select`, `tnt_insert`,
 `tnt_update`, `tnt_replace`, `tnt_upsert` and `tnt_delete` directives map
 a location onto one database operation directly, without a stored
 procedure in between.
@@ -192,6 +192,16 @@ written with two percent signs, which is what the parser compares:
 The answer is `{"id": 0, "result": [...]}` with the tuples the operation
 returned: the selected ones, the inserted or replaced one, the old one
 for a delete, the new one for an update.
+
+`tnt_allowed_spaces 512,513` and `tnt_allowed_indexes 0,1` take numeric
+ids separated by commas; a name is refused when the configuration is
+read. They hold the space and the index of a CRUD location, the ones the
+directive fixes and the ones a request picks with `%%space_id` and
+`%%idx_id`. A request outside the lists does not reach Tarantool and is
+answered with HTTP 400 and code 405 in the body. The lists do not apply
+to JSON-RPC or REST calls: what a function may touch is decided by
+Tarantool's privileges for guest. A space on the list is still subject
+to them as well.
 
 ## Testing
 

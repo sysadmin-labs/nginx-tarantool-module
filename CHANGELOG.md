@@ -46,6 +46,12 @@
   number written past the end of the buffer. They are printed in the
   shortest form that reads back as the same value now, `0.1`, `-2.5e-07`,
   `1e+300`.
+- **`tnt_allowed_spaces` and `tnt_allowed_indexes` dropped the last id
+  of their list.** The parser stored an id only when it met a comma, so
+  `tnt_allowed_spaces 512` allowed no space at all and
+  `tnt_allowed_indexes 0,1` only index 0. Ids went through `atoi()`, so a
+  name allowed space 0. The whole list counts now, and a value that is
+  not a list of numeric ids is refused when the configuration is read.
 - **Length fields were stored through misaligned `uint32_t` pointers.**
   The request builder and the transcoder patched a msgpack length into
   place with `*(uint32_t *) p = mp_bswap_u32(n)` at addresses that are

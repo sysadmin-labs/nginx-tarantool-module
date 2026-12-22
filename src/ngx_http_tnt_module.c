@@ -332,7 +332,7 @@ static char *ngx_http_tnt_update_add(ngx_conf_t *cf, ngx_command_t *cmd,
         void *conf);
 static char *ngx_http_tnt_upsert_add(ngx_conf_t *cf, ngx_command_t *cmd,
         void *conf);
-static char *ngx_http_tnt_read_array_of_uint(ngx_pool_t *pool,
+static char *ngx_http_tnt_read_array_of_uint(
         ngx_array_t *arr, ngx_str_t *str, u_char sep);
 static ngx_int_t ngx_http_tnt_test_allowed(ngx_array_t *arr, ngx_uint_t with);
 static char *ngx_http_tnt_allowed_spaces_add(ngx_conf_t *cf,
@@ -1306,34 +1306,40 @@ ngx_http_tnt_upsert_add(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 }
 
 
+/*
+ * "512,513" into { 512, 513 }.  The loop used to push a value only when
+ * it met a comma, and the test meant to pick up the one after the last
+ * comma could never be true, so the last id was dropped: "512" allowed
+ * nothing at all, "0,1" only index 0.  Ids went through atoi() as well,
+ * so a name read as space 0.  A token that is not a number is refused
+ * now, at configuration time.
+ */
 static char *
-ngx_http_tnt_read_array_of_uint(ngx_pool_t *pool, ngx_array_t *arr,
-        ngx_str_t *str, u_char sep)
+ngx_http_tnt_read_array_of_uint(ngx_array_t *arr, ngx_str_t *str, u_char sep)
 {
+    ngx_int_t   n;
     ngx_uint_t  *val;
     u_char      *p, *e, *it;
 
-    p = str->data;
     e = str->data + str->len;
 
-    for (it = p; p < e; ++p) {
+    for (it = str->data; it <= e; it = p + 1) {
 
-        if (*p == ',') {
-            val = ngx_array_push(arr);
-            if (val == NULL) {
-                return NGX_CONF_ERROR;
-            }
-            *val = (ngx_uint_t) atoi((const char *) it);
-            it = p + 1;
+        for (p = it; p < e && *p != sep; p++) {
+            /* void */
         }
-    }
 
-    if (it && it > e) {
+        n = ngx_atoi(it, p - it);
+        if (n == NGX_ERROR) {
+            return "takes numeric ids separated by commas";
+        }
+
         val = ngx_array_push(arr);
         if (val == NULL) {
             return NGX_CONF_ERROR;
         }
-        *val = (ngx_uint_t) atoi((const char *) it);
+
+        *val = (ngx_uint_t) n;
     }
 
     return NGX_CONF_OK;
@@ -1379,8 +1385,8 @@ ngx_http_tnt_allowed_spaces_add(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
         }
     }
 
-    return ngx_http_tnt_read_array_of_uint(cf->pool, tlcf->allowed_spaces,
-            &value[1], ',');
+    return ngx_http_tnt_read_array_of_uint(tlcf->allowed_spaces, &value[1],
+            ',');
 }
 
 
@@ -1402,8 +1408,8 @@ ngx_http_tnt_allowed_indexes_add(ngx_conf_t *cf, ngx_command_t *cmd,
         }
     }
 
-    return ngx_http_tnt_read_array_of_uint(cf->pool, tlcf->allowed_indexes,
-            &value[1], ',');
+    return ngx_http_tnt_read_array_of_uint(tlcf->allowed_indexes, &value[1],
+            ',');
 }
 
 
