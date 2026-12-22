@@ -50,6 +50,15 @@ jobs:
       # every allocation straight to malloc when it is set.
       CI_CC_OPT: '-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1 -DNGX_DEBUG_PALLOC=1'
       CI_LD_OPT: '-fsanitize=address,undefined'
+      # Where the error logs of all blocks are collected.  UBSan's
+      # reports from inside a request were measured going to stderr and
+      # not to log_path, and nginx's stderr is the error log of the
+      # block, which the next block wipes.  Test::Nginx appends every
+      # block's log here, so the findings step below sees them.
+      TEST_NGINX_ERROR_LOG: ${{ github.workspace }}/sanlog/error.log
+      # t/10-tarantool.t skips itself without a Tarantool; here it has to
+      # run, it is the file that reaches the transcoder
+      TEST_NGINX_TARANTOOL_REQUIRED: 1
 
     steps:
       - uses: actions/checkout@v7
@@ -58,6 +67,13 @@ jobs:
 
       - name: Build msgpuck, which apt does not have
         run: ci/msgpuck.sh
+
+      - name: Fetch Tarantool for t/10-tarantool.t
+        run: |
+          # an assignment first, so a failed fetch fails the step; inside
+          # the echo its status would be lost
+          bin=$(ci/tarantool.sh)
+          echo "TEST_NGINX_TARANTOOL=$bin" >> "$GITHUB_ENV"
 
       - name: Build nginx with both sanitizers
         run: |

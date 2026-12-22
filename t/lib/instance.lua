@@ -1,0 +1,120 @@
+-- The Tarantool instance t/10-tarantool.t talks to.
+--
+-- Started by the test file, not by hand:
+--
+--     TNT_LISTEN=127.0.0.1:3301 TNT_WORKDIR=/some/empty/dir \
+--         tarantool t/lib/instance.lua
+--
+-- Nothing is kept: the test file hands over an empty directory on every
+-- start and writes nothing ahead of the log.  The port opens only after
+-- the schema below is complete, so a client that gets the greeting can
+-- rely on every space and function being there.  The test waits for the
+-- greeting and for nothing else.
+
+local fiber = require('fiber')
+
+local listen = assert(os.getenv('TNT_LISTEN'), 'TNT_LISTEN is not set')
+local workdir = assert(os.getenv('TNT_WORKDIR'), 'TNT_WORKDIR is not set')
+
+box.cfg{
+    work_dir = workdir,
+    wal_mode = 'none',
+    log = 'tarantool.log',
+    log_level = 'info',
+}
+
+-- users: id 512, a unique primary index on id (index 0) and a non-unique
+-- secondary index on age (index 1).  nginx speaks to it as guest, which
+-- may read and write this space and nothing else.
+local users = box.schema.space.create('users', {
+    id = 512,
+    format = {
+        {name = 'id', type = 'unsigned'},
+        {name = 'name', type = 'string'},
+        {name = 'age', type = 'unsigned'},
+    },
+})
+users:create_index('primary', {parts = {'id'}})
+users:create_index('by_age', {parts = {'age'}, unique = false})
+
+users:insert{1, 'alice', 30}
+users:insert{2, 'bob', 25}
+users:insert{3, 'carol', 25}
+
+-- secret: id 513.  guest gets no privilege on it at all, so whatever
+-- nginx is configured to do, Tarantool itself refuses the access.
+local secret = box.schema.space.create('secret', {id = 513})
+secret:create_index('primary')
+secret:insert{1, 'not for guest'}
+
+box.schema.user.grant('guest', 'read,write', 'space', 'users')
+
+-- Functions.  Each one is registered and guest may execute exactly these;
+-- a call to anything else is refused by Tarantool as well.
+local functions = {}
+
+function functions.echo(...)
+    return ...
+end
+
+function functions.add(a, b)
+    return a + b
+end
+
+-- An error raised the way an application raises one.  The reason goes
+-- back to the client verbatim, so it can carry quotes, a backslash or a
+-- line break.
+function functions.fail(reason)
+    box.error({code = 4242, reason = reason})
+end
+
+-- Runs with the caller's privileges, so for guest this is an access
+-- error from Tarantool, not data.
+function functions.peek_secret()
+    return box.space.secret:get{1}
+end
+
+-- The REST form hands the request over as one table.  An array comes
+-- back and not a map, so the order of the JSON is fixed.
+function functions.rest_fn(req)
+    return {req.method, req.uri, req.args and req.args.x}
+end
+
+-- Which process answered.  The restart test asks before and after.
+function functions.whoami()
+    return box.info.pid
+end
+
+-- A call that does not return until release() is called, and how many
+-- are waiting.  The test holds one open on purpose and asks nginx for
+-- something else meanwhile; the gate turns that into a state the test
+-- waits for instead of a delay it guesses.  60 seconds is only the bound
+-- after which a forgotten call gives up on its own.
+local gate = fiber.cond()
+local waiting = 0
+
+function functions.slow()
+    waiting = waiting + 1
+    gate:wait(60)
+    waiting = waiting - 1
+    return 'slow call done'
+end
+
+function functions.waiting()
+    return waiting
+end
+
+function functions.release()
+    local n = waiting
+    gate:broadcast()
+    return n
+end
+
+for name, fn in pairs(functions) do
+    rawset(_G, name, fn)
+    box.schema.func.create(name)
+    box.schema.user.grant('guest', 'execute', 'function', name)
+end
+
+-- Only now is the instance complete, so only now does it listen.
+box.cfg{listen = listen}

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- **The suite talks to a real Tarantool.** `t/10-tarantool.t` starts
+  Tarantool 3.9 with the schema and functions in `t/lib/instance.lua`, a
+  space with a primary and a secondary index next to one guest may not
+  read, and goes through nginx for JSON-RPC calls and batches, the REST
+  form, CRUD through `tnt_select`, `tnt_insert`, `tnt_replace`,
+  `tnt_update` and `tnt_delete` on both indexes, `box.error` and
+  Tarantool's own errors, privileges, a slow function next to a location
+  that has nothing to do with it, a read timeout, and Tarantool restarted
+  under a running nginx. Until now no request of the suite got past
+  building its own query, so the transcoder had never run under the
+  sanitizers or valgrind.
+- `ci/tarantool.sh` fetches the static Tarantool build from tarantool.io's
+  apt repository, pinned by version and digest in `.github/versions.env`,
+  and unpacks it without installing anything. Build & Test, A/UBSan and
+  Valgrind run the live tests with it and fail when it is missing; the
+  FreeBSD run skips the file.
+
 ### Fixed
 
 - **Length fields were stored through misaligned `uint32_t` pointers.**
@@ -23,6 +42,17 @@
   and the request sent with an empty key array; with `NGX_DEBUG_PALLOC`
   every CRUD request came back as `Invalid MsgPack - packet body`. The
   field is cleared before it is filled.
+- CI: the sanitizer workflow reads the error log of every test block.
+  UBSan's reports from inside a request go to nginx's stderr, which is
+  the block's error log, and not under `log_path`, so not one of them
+  had been looked at. The first look found nginx's own debug logging
+  passing an empty string with a null pointer to `memcpy`, which is
+  suppressed in `ci/ubsan.suppress` with the stack that says so.
+- README: the REST form takes the function name from the first path
+  segment and does not strip the location prefix, so the quick start's
+  `GET /api/myfunc` under `location /api/` called `api`, not `myfunc`.
+  The example uses `location /` now, and the README describes the CRUD
+  directives and their formats, the error replies and the tests.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test

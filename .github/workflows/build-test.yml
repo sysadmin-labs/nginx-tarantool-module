@@ -37,6 +37,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    # t/10-tarantool.t skips itself without a Tarantool; here it has to
+    # run, so a lost fetch fails the job instead of passing it.
+    env:
+      TEST_NGINX_TARANTOOL_REQUIRED: 1
+
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +54,13 @@ jobs:
 
       - name: Build msgpuck, which apt does not have
         run: ci/msgpuck.sh
+
+      - name: Fetch Tarantool for t/10-tarantool.t
+        run: |
+          # an assignment first, so a failed fetch fails the step; inside
+          # the echo its status would be lost
+          bin=$(ci/tarantool.sh)
+          echo "TEST_NGINX_TARANTOOL=$bin" >> "$GITHUB_ENV"
 
       - name: Build nginx ${{ matrix.nginx }}
         run: ci/build.sh '${{ matrix.nginx }}' "$HOME/nginx"
@@ -67,6 +79,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    # t/10-tarantool.t skips itself without a Tarantool; here it has to
+    # run, so a lost fetch fails the job instead of passing it.
+    env:
+      TEST_NGINX_TARANTOOL_REQUIRED: 1
+
     steps:
       - uses: actions/checkout@v7
 
@@ -74,6 +91,13 @@ jobs:
 
       - name: Build msgpuck, which apt does not have
         run: ci/msgpuck.sh
+
+      - name: Fetch Tarantool for t/10-tarantool.t
+        run: |
+          # an assignment first, so a failed fetch fails the step; inside
+          # the echo its status would be lost
+          bin=$(ci/tarantool.sh)
+          echo "TEST_NGINX_TARANTOOL=$bin" >> "$GITHUB_ENV"
 
       - name: Build the module as a loadable object
         run: ci/build.sh '${{ needs.pins.outputs.version }}' "$HOME/nginx" dynamic

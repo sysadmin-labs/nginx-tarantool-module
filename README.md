@@ -58,9 +58,9 @@ server {
         tnt_pass tnt;
     }
 
-    # the REST form: the method comes from the path
-    location /api/ {
-        tnt_http_rest_methods get post put delete;
+    # the REST form: the first path segment names the function
+    location / {
+        tnt_http_rest_methods get;
         tnt_pass_http_request on parse_args;
         tnt_pass tnt;
     }
@@ -68,8 +68,39 @@ server {
 ```
 
 The JSON-RPC form posts `{"method": "...", "params": [...], "id": 1}` to
-the first location. The REST form takes the method from the request path,
-so `GET /api/myfunc` calls `myfunc`.
+the first location and gets `{"id": 1, "result": [...]}` back, `result`
+holding what the function returned. A batch, an array of such calls, is
+answered with an array in the same order.
+
+The REST form takes the function name from the first segment of the
+request path, so `GET /myfunc/tail?x=1` calls `myfunc`. The location
+prefix is not stripped: under `location /api/` every request calls a
+function named `api`. The function gets one argument, a table with
+`proto`, `method`, `uri` and `headers`, and with `parse_args` also
+`args`. `tnt_method` fixes the name instead of taking it from the path.
+
+nginx connects as Tarantool's guest user, so what a call may do is what
+guest has been granted. A function guest may not execute, or a space it
+may not read, comes back as Tarantool's access error.
+
+## Errors
+
+An error raised in Tarantool, `box.error` included, comes back with
+HTTP 200 as a JSON-RPC error:
+
+```json
+{"id": 3, "error": {"message": "...", "code": -37010}}
+```
+
+The code is the IPROTO reply type negated, -(32768 + the Tarantool error
+code): `box.error{code = 4242}` gives -37010. The one exception is "no
+such procedure", which becomes JSON-RPC's -32601.
+
+Errors nginx finds itself, JSON that does not parse or a request that
+does not fit a CRUD format, are HTTP 400 with `{"error": {...}}` and no
+id. A Tarantool that cannot be reached is a 502, one that does not answer
+within `tnt_read_timeout` a 504; nginx then closes that connection, so a
+late answer never reaches the next request.
 
 ## Directives
 
@@ -126,12 +157,49 @@ And all of them:
 |`tnt_update`|location, if|3 arguments|
 |`tnt_upsert`|location, if|3 arguments|
 
+## CRUD without a stored procedure
+
+```nginx
+location /users/get    { tnt_select 512 0 0 10 eq "id=%n"; tnt_pass tnt; }
+location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
+location /users/update { tnt_update 512 "id=%kn" "name=%s,age=%n"; tnt_pass tnt; }
+location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
+```
+
+|Directive|Arguments|
+|---|---|
+|`tnt_select`|space, index, offset, limit, iterator, format|
+|`tnt_insert`, `tnt_replace`|space, format|
+|`tnt_delete`|space, index, format|
+|`tnt_update`|space, key format, operation format|
+|`tnt_upsert`|space, tuple format, operation format|
+
+Spaces and indexes are numeric ids. A format names the request arguments
+and their types, `name=%type`, joined with `&` or `,`; the values come
+from the query string, or from an `application/x-www-form-urlencoded`
+body. The types are `%n` integer, `%d` double, `%f` float, `%s` string
+and `%b` boolean; a key of `tnt_update` is written `%kn`, `%ks` ..., an
+operation of `tnt_upsert` `%on`, `%os` ... An update or upsert value is
+`<op>,<field>,<value>`, the field counted from 1 as in Lua:
+`?id=4&name==,2,david&age=%2B,3,1` sets field 2 and adds 1 to field 3.
+A literal `+` has to travel as `%2B`, a bare one is a space.
+
+Five names are taken from the request instead of the directive, and are
+written with two percent signs, which is what the parser compares:
+`%%lim`, `%%off`, `%%it`, `%%space_id` and `%%idx_id`. A limit above
+`tnt_select_limit_max` (100) is refused.
+
+The answer is `{"id": 0, "result": [...]}` with the tuples the operation
+returned: the selected ones, the inserted or replaced one, the old one
+for a delete, the new one for an update.
+
 ## Testing
 
 ```sh
 ci/msgpuck.sh                       # where msgpuck has no package
 ci/build.sh 1.30.6 /tmp/nginx-test
-TEST_NGINX_BINARY=/tmp/nginx-test/sbin/nginx prove -r t/
+TEST_NGINX_TARANTOOL=$(ci/tarantool.sh) \
+    TEST_NGINX_BINARY=/tmp/nginx-test/sbin/nginx prove -r t/
 ci/version.sh
 ```
 
@@ -140,12 +208,20 @@ ci/version.sh
 configuration pass, and it had frozen at the release before this one when
 the generator that produced the file went away.
 
-The suite does not talk to a database: Tarantool's protocol is msgpack over
-a binary channel, and a stand-in has to be written before that can be
-tested. What it asks is what nginx accepts — the part that breaks when the
-module meets a newer nginx — that the wrong configurations are refused, and
-that a request to an unreachable database fails rather than taking the
-worker down.
+`t/00-directives.t` asks what nginx accepts, the part that breaks when
+the module meets a newer nginx, and that a request to an unreachable
+database fails rather than taking the worker down.
+
+`t/10-tarantool.t` talks to a real Tarantool. `ci/tarantool.sh` fetches
+the pinned static build from tarantool.io and prints the path of the
+binary; the test file starts it with the schema and functions in
+`t/lib/instance.lua` (a space with a primary and a secondary index, one
+guest may not read) on `TEST_NGINX_TARANTOOL_PORT`, 3301 by default, and
+stops it at the end. It goes through nginx for JSON-RPC and REST calls,
+CRUD through the directives, errors from Tarantool, privileges, a slow
+function next to an independent location, a read timeout, and a
+Tarantool restarted under a running nginx. Without
+`TEST_NGINX_TARANTOOL` the file is skipped.
 
 ## License
 

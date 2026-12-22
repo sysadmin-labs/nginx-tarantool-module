@@ -1,0 +1,519 @@
+# A real Tarantool behind nginx.
+#
+# t/lib/instance.lua sets up a fixed schema: space 512 "users" with a
+# primary index on id and a non-unique secondary index on age, space 513
+# "secret" that guest may not touch, and a handful of Lua functions.
+# This file starts that instance once, before the first block, and stops
+# it after the last one; one block restarts it in the middle.
+#
+#     TEST_NGINX_TARANTOOL       the tarantool binary; ci/tarantool.sh
+#                                fetches the pinned one and prints its path
+#     TEST_NGINX_TARANTOOL_PORT  where it listens, 3301 by default
+#
+# Without TEST_NGINX_TARANTOOL the file is skipped, unless
+# TEST_NGINX_TARANTOOL_REQUIRED is set: the workflows set it, so a
+# continuous integration run that lost its Tarantool fails instead of
+# skipping the one file that talks to a database.
+#
+# The blocks share one database and build on each other's writes, so
+# their order is fixed here and not left to TEST_NGINX_NO_SHUFFLE.
+
+use strict;
+use warnings;
+
+use Test::Nginx::Socket;
+
+use Cwd qw(abs_path);
+use File::Path qw(make_path remove_tree);
+use IO::Select;
+use IO::Socket::INET;
+use POSIX qw(WNOHANG);
+use Time::HiRes qw(time sleep);
+
+my $tarantool = $ENV{TEST_NGINX_TARANTOOL};
+
+if (!$tarantool) {
+    if ($ENV{TEST_NGINX_TARANTOOL_REQUIRED}) {
+        die "TEST_NGINX_TARANTOOL_REQUIRED is set, TEST_NGINX_TARANTOOL is not\n";
+    }
+    plan(skip_all => 'TEST_NGINX_TARANTOOL is not set; ci/tarantool.sh fetches one');
+}
+
+$ENV{TEST_NGINX_TARANTOOL_PORT} ||= 3301;
+
+my $port = $ENV{TEST_NGINX_TARANTOOL_PORT};
+my $script = abs_path('t/lib/instance.lua');
+my $workdir = abs_path('t') . '/tarantool-work';
+my $owner = $$;
+
+# Every wait in this file is for a state, bounded by this.  It is long
+# because under valgrind nginx is an order of magnitude slower; a run
+# that is merely slow still passes, one that never gets there fails
+# after this long instead of hanging.
+my $patience = 60;
+
+our $tnt_pid;
+
+sub slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or return "(no $file)\n";
+    local $/;
+    return <$fh>;
+}
+
+sub port_answers {
+    my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port,
+                                  Proto => 'tcp', Timeout => 1)
+        or return undef;
+    my $greeting = '';
+    my $sel = IO::Select->new($s);
+    while (length($greeting) < 9 && $sel->can_read(1)) {
+        last if !sysread($s, $greeting, 128, length $greeting);
+    }
+    close $s;
+    return $greeting =~ /^Tarantool/;
+}
+
+sub tnt_start {
+    die "something already answers on port $port, refusing to test against it\n"
+        if IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port,
+                                 Proto => 'tcp', Timeout => 1);
+
+    remove_tree($workdir);
+    make_path($workdir);
+
+    my $pid = fork();
+    die "fork: $!\n" if !defined $pid;
+
+    if ($pid == 0) {
+        $ENV{TNT_LISTEN} = "127.0.0.1:$port";
+        $ENV{TNT_WORKDIR} = $workdir;
+        open STDIN, '<', '/dev/null';
+        open STDOUT, '>', "$workdir/stdout";
+        open STDERR, '>&', \*STDOUT;
+        { exec $tarantool, $script };
+        POSIX::_exit(127);
+    }
+
+    $tnt_pid = $pid;
+
+    # The instance opens its port only after the schema is complete, so
+    # the greeting is the whole readiness signal.
+    my $deadline = time + $patience;
+    while (time < $deadline) {
+        if (waitpid($pid, WNOHANG) == $pid) {
+            undef $tnt_pid;
+            die "tarantool exited while starting:\n" . slurp("$workdir/stdout")
+                . slurp("$workdir/tarantool.log");
+        }
+        return $pid if port_answers();
+        sleep 0.05;
+    }
+
+    die "tarantool did not answer on port $port within ${patience}s\n"
+        . slurp("$workdir/tarantool.log");
+}
+
+sub tnt_stop {
+    return if !$tnt_pid;
+    kill 'TERM', $tnt_pid;
+    my $deadline = time + $patience;
+    while (time < $deadline) {
+        if (waitpid($tnt_pid, WNOHANG) == $tnt_pid) {
+            undef $tnt_pid;
+            return;
+        }
+        sleep 0.05;
+    }
+    kill 'KILL', $tnt_pid;
+    waitpid($tnt_pid, 0);
+    undef $tnt_pid;
+}
+
+END {
+    tnt_stop() if $$ == $owner;
+}
+
+# One HTTP/1.0 exchange with the nginx under test, outside the block's
+# own requests; the blocks below that need a step between two requests
+# use it.  Returns the status and the body.
+sub http_send {
+    my ($request) = @_;
+    my $s;
+    # Test::Nginx's own requests wait for a listening nginx, and under
+    # valgrind nginx takes seconds to get there, so this waits as well.
+    wait_for('nginx to accept a connection', sub {
+        $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1',
+                                   PeerPort => server_port_for_client(),
+                                   Proto => 'tcp', Timeout => $patience);
+        return defined $s;
+    });
+    syswrite($s, $request);
+    return $s;
+}
+
+sub http_read {
+    my ($s) = @_;
+    my $sel = IO::Select->new($s);
+    my $buf = '';
+    my $deadline = time + $patience;
+    while (time < $deadline) {
+        last if !$sel->can_read($deadline - time);
+        my $n = sysread($s, $buf, 65536, length $buf);
+        last if !$n;
+    }
+    close $s;
+    my ($status) = $buf =~ m{^HTTP/1\.[01] (\d{3})};
+    my (undef, $body) = split /\r\n\r\n/, $buf, 2;
+    return ($status // 'none', $body // '');
+}
+
+sub http_get {
+    my ($path) = @_;
+    return http_read(http_send("GET $path HTTP/1.0\r\nHost: localhost\r\n\r\n"));
+}
+
+sub wait_for {
+    my ($what, $test) = @_;
+    my $deadline = time + $patience;
+    while (time < $deadline) {
+        return 1 if $test->();
+        sleep 0.05;
+    }
+    die "gave up after ${patience}s waiting for $what\n";
+}
+
+our $slow_call;
+
+# The answer to a request held open across a block, read once the block
+# has done what it needs to do while that request waits.
+add_response_body_check(sub {
+    my ($block, $body, $req_idx) = @_;
+
+    if ($block->name =~ /slow function/ && $req_idx == 1) {
+        my ($status, $slow) = http_read($slow_call);
+        Test::More::is($status, 200, $block->name . ' - the slow call itself answers');
+        Test::More::is($slow, '{"id":0,"result":["slow call done"]}',
+                       $block->name . ' - with its own result');
+    }
+
+    if ($block->name =~ /restarted/) {
+        Test::More::is($body, qq({"id":0,"result":[$tnt_pid]}),
+                       $block->name . ' - answered by the new process');
+    }
+});
+
+add_block_preprocessor(sub {
+    my $block = shift;
+
+    if (!defined $block->http_config) {
+        $block->set_value('http_config', <<'_EOC_');
+    upstream tnt {
+        server 127.0.0.1:$TEST_NGINX_TARANTOOL_PORT;
+        keepalive 4;
+    }
+_EOC_
+    }
+
+    if (!defined $block->timeout) {
+        $block->set_value('timeout', $patience);
+    }
+
+    # The module logs a broken invariant as "[BUG]", at error level
+    # where a refused connection would also land.
+    if (!defined $block->no_error_log && !defined $block->error_log) {
+        $block->set_value('no_error_log', "[alert]\n[crit]\n[BUG");
+    }
+});
+
+tnt_start() if $tarantool;
+
+plan('no_plan');
+no_shuffle();
+no_root_location();
+repeat_each(1);
+run_tests();
+
+__DATA__
+
+=== TEST 1: a JSON-RPC call returns what the function returned
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"add","params":[2,3],"id":7}
+--- response_body chomp
+{"id":7,"result":[5]}
+
+
+
+=== TEST 2: arguments go in as msgpack and come back as the same JSON
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"echo","params":["a",1,-1,true,false,null,{"k":[1,2]},"\u00e4"],"id":1}
+--- response_body chomp
+{"id":1,"result":["a",1,-1,true,false,null,{"k":[1,2]},"ä"]}
+
+
+
+=== TEST 3: a batch is answered in order, in one array
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+[{"method":"add","params":[1,1],"id":1},{"method":"add","params":[2,2],"id":2}]
+--- response_body chomp
+[{"id":1,"result":[2]},{"id":2,"result":[4]}]
+
+
+
+=== TEST 4: JSON that does not parse never reaches Tarantool
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"add","params":[1,1]
+--- error_code: 400
+--- response_body chomp
+{"error":{"code":-32700,"message":"invalid json"}}
+
+
+
+=== TEST 5: box.error comes back as a JSON-RPC error, with HTTP 200
+The code is the IPROTO reply type negated: 0x8000 + 4242 = 37010.
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"fail","params":["plain"],"id":3}
+--- error_code: 200
+--- response_body chomp
+{"id":3,"error":{"message":"plain","code":-37010}}
+
+
+
+=== TEST 6: a function guest may not execute is refused by Tarantool
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"nosuch","params":[],"id":5}
+--- response_body chomp
+{"id":5,"error":{"message":"Execute access to function 'nosuch' is denied for user 'guest'","code":-32810}}
+
+
+
+=== TEST 7: a function reaching into a space guest may not read gets an error, not data
+--- config
+    location /api { tnt_pass tnt; }
+--- request
+POST /api
+{"method":"peek_secret","params":[],"id":6}
+--- response_body chomp
+{"id":6,"error":{"message":"Read access to space 'secret' is denied for user 'guest'","code":-32810}}
+
+
+
+=== TEST 8: REST: the first path segment names the function, the request is its argument
+--- config
+    location /rest_fn {
+        tnt_http_rest_methods get;
+        tnt_pass_http_request on parse_args;
+        tnt_pass tnt;
+    }
+--- request
+GET /rest_fn/tail?x=42
+--- response_body chomp
+{"id":0,"result":[["GET","/rest_fn/tail?x=42","42"]]}
+
+
+
+=== TEST 9: REST: the location prefix is not stripped, it is the function name
+--- config
+    location /api/ {
+        tnt_http_rest_methods get;
+        tnt_pass tnt;
+    }
+--- request
+GET /api/rest_fn
+--- response_body chomp
+{"id":0,"error":{"message":"Execute access to function 'api' is denied for user 'guest'","code":-32810}}
+
+
+
+=== TEST 10: CRUD through the directives, on both indexes
+--- config
+    location /users/get     { tnt_select 512 0 0 10 eq "id=%n"; tnt_pass tnt; }
+    location /users/by_age  { tnt_select 512 1 0 10 eq "age=%n"; tnt_pass tnt; }
+    location /users/insert  { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
+    location /users/replace { tnt_replace 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
+    location /users/update  { tnt_update 512 "id=%kn" "name=%s,age=%n"; tnt_pass tnt; }
+    location /users/delete  { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
+--- request eval
+[
+    "GET /users/get?id=1",
+    "GET /users/by_age?age=25",
+    "GET /users/insert?id=4&name=dave&age=40",
+    "GET /users/replace?id=4&name=dave&age=41",
+    # an update operation is "<op>,<field number>,<value>", the field
+    # counted from 1; + has to travel as %2B, a bare + is a space
+    "GET /users/update?id=4&name==,2,david&age=%2B,3,1",
+    "GET /users/get?id=4",
+    "GET /users/delete?id=4",
+    "GET /users/get?id=4",
+]
+--- response_body eval
+[
+    '{"id":0,"result":[[1,"alice",30]]}',
+    '{"id":0,"result":[[2,"bob",25],[3,"carol",25]]}',
+    '{"id":0,"result":[[4,"dave",40]]}',
+    '{"id":0,"result":[[4,"dave",41]]}',
+    '{"id":0,"result":[[4,"david",42]]}',
+    '{"id":0,"result":[[4,"david",42]]}',
+    '{"id":0,"result":[[4,"david",42]]}',
+    '{"id":0,"result":[]}',
+]
+
+
+
+=== TEST 11: select with a limit and an offset from the request, and the limit capped
+--- config
+    location /users/page {
+        tnt_select_limit_max 2;
+        tnt_select 512 0 0 10 all "limit=%%lim&offset=%%off";
+        tnt_pass tnt;
+    }
+--- request eval
+[
+    "GET /users/page?limit=2&offset=0",
+    "GET /users/page?limit=1&offset=2",
+    "GET /users/page?limit=3&offset=0",
+]
+--- error_code eval
+[200, 200, 400]
+--- response_body eval
+[
+    '{"id":0,"result":[[1,"alice",30],[2,"bob",25]]}',
+    '{"id":0,"result":[[3,"carol",25]]}',
+    q({"error":{"code":405,"message":"The input has been reached limits, consider increasing server's settings 'tnt_select_limit_max', 'tnt_allowed_spaces', 'tnt_allowed_indexes'"}}),
+]
+
+
+
+=== TEST 12: a tuple that breaks the space format is Tarantool's error
+--- config
+    location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
+--- request
+GET /users/insert?id=5&name=eve
+--- response_body chomp
+{"id":0,"error":{"message":"Tuple field 3 (age) required by space format is missing","code":-32807}}
+
+
+
+=== TEST 13: a form-encoded body fills the format instead of the query string
+--- config
+    location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
+    location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
+--- more_headers
+Content-Type: application/x-www-form-urlencoded
+--- request eval
+["POST /users/insert\nid=6&name=frank&age=50", "POST /users/delete\nid=6"]
+--- response_body eval
+['{"id":0,"result":[[6,"frank",50]]}', '{"id":0,"result":[[6,"frank",50]]}']
+
+
+
+=== TEST 14: a space guest has no privilege on stays shut, even when nginx names it
+--- config
+    location /secret { tnt_select 513 0 0 10 eq "id=%n"; tnt_pass tnt; }
+--- request
+GET /secret?id=1
+--- response_body chomp
+{"id":0,"error":{"message":"Read access to space 'secret' is denied for user 'guest'","code":-32810}}
+
+
+
+=== TEST 15: a slow function does not hold up the rest of nginx
+The slow call is open in Tarantool for the whole block: it returns only
+when release() is called, which is the block's second request.  The
+first one goes to a location that has nothing to do with Tarantool.
+--- config
+    location / {
+        tnt_http_rest_methods get;
+        tnt_pass tnt;
+    }
+    location = /ok { return 200 "ok\n"; }
+--- init
+$main::slow_call = main::http_send("GET /slow HTTP/1.0\r\nHost: localhost\r\n\r\n");
+main::wait_for('the slow call to be waiting in Tarantool', sub {
+    my ($status, $body) = main::http_get('/waiting');
+    return $body eq '{"id":0,"result":[1]}';
+});
+--- request eval
+["GET /ok", "GET /release"]
+--- response_body eval
+["ok\n", '{"id":0,"result":[1]}']
+
+
+
+=== TEST 16: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
+The abandoned call is still waiting when release() runs, so release()
+counts it; the call after that gets its own result and not the
+abandoned one's.
+--- config
+    location = /slow_timeout {
+        tnt_method slow;
+        tnt_read_timeout 1s;
+        tnt_http_rest_methods get;
+        tnt_pass tnt;
+    }
+    location / {
+        tnt_http_rest_methods get;
+        tnt_pass tnt;
+    }
+    location /api { tnt_pass tnt; }
+--- request eval
+[
+    "GET /slow_timeout",
+    "GET /release",
+    "POST /api\n{\"method\":\"add\",\"params\":[20,22],\"id\":9}",
+]
+--- error_code eval
+[504, 200, 200]
+--- response_body_like eval
+[".*", '^\{"id":0,"result":\[1\]\}$', '^\{"id":9,"result":\[42\]\}$']
+--- no_error_log
+[alert]
+[crit]
+[BUG
+
+
+
+=== TEST 17: Tarantool restarted under a running nginx is reached again
+Before the restart a call leaves a connection in the keepalive pool;
+while Tarantool is down a request fails with 502 instead of hanging;
+after it is back the same nginx process answers from the new instance.
+--- config
+    location / {
+        tnt_http_rest_methods get;
+        tnt_pass tnt;
+    }
+--- init
+my ($status, $body) = main::http_get('/whoami');
+Test::More::is("$status $body", qq(200 {"id":0,"result":[$main::tnt_pid]}),
+               'restart - the first instance answers');
+main::tnt_stop();
+($status) = main::http_get('/whoami');
+Test::More::is($status, 502, 'restart - with Tarantool down the call fails');
+main::tnt_start();
+--- request
+GET /whoami
+--- error_code: 200
+--- error_log
+connect() failed (111: Connection refused)
+--- no_error_log
+[alert]
+[crit]
+[BUG

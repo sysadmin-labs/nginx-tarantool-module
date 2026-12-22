@@ -14,3 +14,19 @@
 # produce them at all.  The entry therefore comes out again as soon as the
 # shipped stable line no longer carries it.
 nonnull-attribute:ngx_pstrdup
+
+# The same pattern in the debug log: with --with-debug nginx logs the
+# request's extension through %V while parsing the request line, and for
+# a URI without one that ngx_str_t is { 0, NULL }, so ngx_sprintf_str
+# ends in ngx_cpymem(buf, NULL, 0).  Again nginx's own stack, before the
+# request reaches any module:
+#
+#     #0 ngx_sprintf_str               src/core/ngx_string.c:586
+#     #1 ngx_vslprintf                 src/core/ngx_string.c:255
+#     #2 ngx_log_error_core            src/core/ngx_log.c:135
+#     #3 ngx_http_process_request_uri  src/http/ngx_http_request.c:1384
+#
+# It was always there; it became visible when the sanitizer workflow
+# started reading the error logs, which is where UBSan writes in a
+# request.
+nonnull-attribute:ngx_sprintf_str
