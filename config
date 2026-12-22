@@ -12,7 +12,9 @@ ngx_feature_run=no
 ngx_feature_incs="#include <yajl/yajl_gen.h>
 #include <msgpuck.h>"
 ngx_feature_path=
-ngx_feature_libs="-lyajl -lmsgpuck"
+# -lm for isfinite(): glibc has it inline, FreeBSD resolves it to
+# __isfinite in libm.
+ngx_feature_libs="-lyajl -lmsgpuck -lm"
 ngx_feature_test="yajl_gen g = yajl_gen_alloc(NULL); (void) g;"
 . auto/feature
 
