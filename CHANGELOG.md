@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **Length fields were stored through misaligned `uint32_t` pointers.**
+  The request builder and the transcoder patched a msgpack length into
+  place with `*(uint32_t *) p = mp_bswap_u32(n)` at addresses that are
+  rarely aligned. That is undefined behaviour, UBSan reported it on
+  every request, and a CPU that needs aligned stores may fault on it.
+  They go through `mp_store_u32()` now.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test

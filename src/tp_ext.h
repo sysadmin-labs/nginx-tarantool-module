@@ -68,7 +68,7 @@ tp_call_wof(struct tp *p)
     h = mp_encode_uint(h, TP_SYNC);
     p->sync = h;
     *h = 0xce;
-    *(uint32_t*)(h + 1) = 0;
+    mp_store_u32(h + 1, 0);
     h += 5;
     h = mp_encode_map(h, 2);
     return tp_add(p, sz);

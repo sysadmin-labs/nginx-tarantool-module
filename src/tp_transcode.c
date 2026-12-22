@@ -531,7 +531,7 @@ yajl_end_map(void *ctx)
 	}
 
         *(item->ptr++) = 0xdf;
-        *(uint32_t *) item->ptr = mp_bswap_u32(item->count);
+        mp_store_u32(item->ptr, item->count);
     } else {
         say_wrong_params(s_ctx);
         return 0;
@@ -625,7 +625,7 @@ yajl_end_array(void *ctx)
         }
 
         *(item->ptr++) = 0xdd;
-        *(uint32_t *) item->ptr = mp_bswap_u32(item_count);
+        mp_store_u32(item->ptr, item_count);
 
     } else {
         say_wrong_params(s_ctx);

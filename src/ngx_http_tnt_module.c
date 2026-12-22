@@ -3214,7 +3214,7 @@ ngx_http_tnt_get_request_data(ngx_http_request_t *r,
         }
 
         *(map_place++) = 0xdf;
-        *(uint32_t *) map_place = mp_bswap_u32(map_items);
+        mp_store_u32(map_place, map_items);
     }
 
     /** Encode http headers */
@@ -3245,7 +3245,7 @@ ngx_http_tnt_get_request_data(ngx_http_request_t *r,
     }
 
     *(map_place++) = 0xdf;
-    *(uint32_t *) map_place = mp_bswap_u32(map_items);
+    mp_store_u32(map_place, map_items);
 
     /** Encode body */
     if ((tlcf->pass_http_request & NGX_TNT_CONF_PARSE_URLENCODED) &&
@@ -3305,7 +3305,7 @@ ngx_http_tnt_get_request_data(ngx_http_request_t *r,
         }
 
         *(map_place++) = 0xdd;
-        *(uint32_t *) map_place = mp_bswap_u32(map_items);
+        mp_store_u32(map_place, map_items);
     }
     
     /** Unknown body type - encode as mp string
@@ -3349,7 +3349,7 @@ ngx_http_tnt_get_request_data(ngx_http_request_t *r,
     }
 
     *(root_map_place++) = 0xdf;
-    *(uint32_t *) root_map_place = mp_bswap_u32(root_items);
+    mp_store_u32(root_map_place, root_items);
 
     return NGX_OK;
 

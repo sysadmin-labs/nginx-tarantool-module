@@ -917,7 +917,7 @@ tp_add(struct tp *p, size_t size)
 	p->p += size;
 	assert(p->size);
 	*p->size = 0xce;
-	*(uint32_t*)(p->size + 1) = mp_bswap_u32(p->p - p->size - 5);
+	mp_store_u32(p->size + 1, p->p - p->size - 5);
 	return (char *) ptr;
 }
 
@@ -949,7 +949,7 @@ tpi_encode_header(struct tp* p, uint32_t code)
 	h = mp_encode_uint(h, TP_SYNC);
 	p->sync = h;
 	*h = 0xce;
-	*(uint32_t*)(h + 1) = 0;
+	mp_store_u32(h + 1, 0);
 	h += 5;
 	return h;
 }
@@ -1434,7 +1434,7 @@ tp_reqid(struct tp *p, uint32_t reqid)
 	assert(p->sync != NULL);
 	char *h = p->sync;
 	*h = 0xce;
-	*(uint32_t*)(h + 1) = mp_bswap_u32(reqid);
+	mp_store_u32(h + 1, reqid);
 }
 
 /**
