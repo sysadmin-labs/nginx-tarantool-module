@@ -85,6 +85,20 @@ function functions.not_numbers()
     return {1/0, -1/0, 0/0, 1.5}
 end
 
+-- Maps whose keys are not strings, one of them after a nested map, and
+-- one whose key is a table.
+local map = {__serialize = 'map'}
+
+function functions.odd_keys()
+    return setmetatable({a = setmetatable({b = 1}, map), [5] = 'x'}, map),
+           setmetatable({[true] = 't', [1.5] = 'f', [-3] = 'i'}, map),
+           {setmetatable({k = setmetatable({[7] = 'deep'}, map)}, map)}
+end
+
+function functions.table_key()
+    return setmetatable({[{1, 2}] = 'x'}, map)
+end
+
 -- Which connection the call came in on, as Tarantool sees its far end.
 -- Two calls with the same answer went over one kept connection.
 function functions.peer()

@@ -77,6 +77,14 @@ value. JSON has no infinity and no NaN, so those are written as `null`,
 as `JSON.stringify()` does; a function that needs to tell them apart
 returns them as strings.
 
+A JSON key is always a string. A map key that is a number, a boolean or
+nil is written as a string of what it would be as a value, so
+`{[5] = 'x', [true] = 'y'}` comes back as `{"5":"x","true":"y"}`. A map
+key that is itself an array or a map has no JSON form; such a result is
+answered with a JSON-RPC error with code -32603 in the place of the
+reply, with HTTP 200 like an error from Tarantool, since the status line
+has gone out by the time the result is written.
+
 The REST form takes the function name from the first segment of the
 request path, so `GET /myfunc/tail?x=1` calls `myfunc`. The location
 prefix is not stripped: under `location /api/` every request calls a

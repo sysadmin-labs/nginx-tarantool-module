@@ -50,6 +50,14 @@
   `tnt_out_multiplier` times the reply and doubles up to eight times when
   the JSON needs it, every write is held to the room that is left, and a
   batch keeps back the byte for the separator after each reply.
+- **A map key that was not a string made the reply invalid JSON.**
+  Integer keys were quoted, but booleans, doubles and nil were not, and
+  after a nested map not even integers, because the end of the inner map
+  cleared the state of the outer one: `{a = {b = 1}, [5] = 'x'}` came
+  back as `{"a":{"b":1},5:"x"}`. Every scalar key is written as a string
+  now. A key that is an array or a map is answered with a JSON-RPC error
+  in the place of the reply; such an error used to close the connection
+  in the middle of the response with a `[BUG]` in the log.
 - **Infinity and NaN made the reply invalid JSON.** They were written as
   `inf`, `-inf` and `nan`, which no JSON parser takes. They are written
   as `null` now, as `JSON.stringify()` does, so the rest of the reply

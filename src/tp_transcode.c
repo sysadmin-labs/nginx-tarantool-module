@@ -974,6 +974,9 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
     enum tt_result rc;
     const char *p = *beg;
     size_t len = ctx->end - ctx->pos;
+    enum mp_type type;
+    int saved_state;
+    bool quote;
 
     if (p == end)
         return TP_TRANSCODE_OK;
@@ -981,31 +984,54 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
     if (unlikely(ctx->pos == ctx->end))
         OOM_TP2JSON;
 
-    switch (mp_typeof(**beg)) {
+    type = mp_typeof(*p);
+
+    /*
+     * A JSON key is a string, a msgpack key can be anything.  A number,
+     * a boolean or nil as a key is written as a string of what it would
+     * be as a value: {[5] = 'x', [true] = 'y'} becomes {"5":"x",
+     * "true":"y"}.  Only integers were, and only as long as no map had
+     * been nested before them, because the end of a nested map cleared
+     * the state of the one around it: {a = {b = 1}, [5] = 'x'} came out
+     * as {"a":{"b":1},5:"x"}.  An array or a map as a key has no such
+     * form and is refused.
+     */
+    quote = false;
+    if (ctx->state & TYPE_KEY) {
+        switch (type) {
+        case MP_ARRAY:
+        case MP_MAP:
+            say_error_r(ctx, -32603,
+                    "json formatter: a map key that is an array or a map "
+                    "has no JSON form");
+            break;
+        case MP_NIL:
+        case MP_UINT:
+        case MP_INT:
+        case MP_BOOL:
+        case MP_FLOAT:
+        case MP_DOUBLE:
+            quote = true;
+            APPEND_CH('"');
+            break;
+        default:
+            break;
+        }
+    }
+
+    switch (type) {
     case MP_NIL:
         APPEND_STR("null");
         mp_next(beg);
         break;
-        /* Well. I think this is okay. Are you agree? [
-         */
     case MP_UINT:
-        if ((ctx->state & (TYPE_MAP | TYPE_KEY)) == (TYPE_MAP | TYPE_KEY)) {
-            if (!tp2json_printf(ctx, "\"%" PRIu64 "\"", mp_decode_uint(beg)))
-                OOM_TP2JSON;
-        } else if (!tp2json_printf(ctx, "%" PRIu64, mp_decode_uint(beg))) {
+        if (!tp2json_printf(ctx, "%" PRIu64, mp_decode_uint(beg)))
             OOM_TP2JSON;
-        }
         break;
     case MP_INT:
-        if ((ctx->state & (TYPE_MAP | TYPE_KEY)) == (TYPE_MAP | TYPE_KEY)) {
-            if (!tp2json_printf(ctx, "\"%" PRId64 "\"", mp_decode_int(beg)))
-                OOM_TP2JSON;
-        } else if (!tp2json_printf(ctx, "%" PRId64, mp_decode_int(beg))) {
+        if (!tp2json_printf(ctx, "%" PRId64, mp_decode_int(beg)))
             OOM_TP2JSON;
-        }
         break;
-        /** ]
-         */
     case MP_STR:
     {
         uint32_t str_len = 0;
@@ -1046,6 +1072,9 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
             if (unlikely(len < size + 2 /*,[]*/))
                 OOM_TP2JSON;
 
+            saved_state = ctx->state;
+            ctx->state = TYPE_ARRAY;
+
             APPEND_CH('[');
             uint32_t i = 0;
             for (i = 0; i < size; i++) {
@@ -1063,6 +1092,8 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
                 len = ctx->end - ctx->pos;
             }
             APPEND_CH(']');
+
+            ctx->state = saved_state;
         }
         break;
     }
@@ -1073,7 +1104,7 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         if (unlikely(len < size + 2/*,{}*/))
             OOM_TP2JSON;
 
-        ctx->state |= TYPE_MAP;
+        saved_state = ctx->state;
 
         APPEND_CH('{');
         uint32_t i = 0;
@@ -1082,13 +1113,13 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
             if (i)
                 APPEND_CH(',');
 
-            ctx->state |= TYPE_KEY;
+            ctx->state = TYPE_MAP | TYPE_KEY;
             rc = tp2json_transcode_internal(ctx, beg, end);
             if (rc != TP_TRANSCODE_OK)
                 return rc;
             len = ctx->end - ctx->pos;
 
-            ctx->state &= ~TYPE_KEY;
+            ctx->state = TYPE_MAP;
 
             APPEND_CH(':');
             rc = tp2json_transcode_internal(ctx, beg, end);
@@ -1098,7 +1129,7 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         }
         APPEND_CH('}');
 
-        ctx->state &= ~TYPE_MAP;
+        ctx->state = saved_state;
 
         break;
     }
@@ -1122,6 +1153,11 @@ tp2json_transcode_internal(tp2json_t *ctx, const char **beg, const char *end)
         /* TODO What should I do here? */
         mp_next(beg);
         break;
+    }
+
+    if (quote) {
+        len = ctx->end - ctx->pos;
+        APPEND_CH('"');
     }
 
     return TP_TRANSCODE_OK;
@@ -1189,8 +1225,42 @@ tp_reply2json_transcode(void *ctx_, const char *in, size_t in_size)
 
         const char *it = ctx->r.data;
         rc = tp2json_transcode_internal(ctx, &it, ctx->r.data_end);
-        if (unlikely(rc == TP_TRANSCODE_ERROR))
-            goto error_exit;
+        if (unlikely(rc == TP_TRANSCODE_ERROR)) {
+
+            const char *emsg, *why;
+
+            if (ctx->tc->output_full)
+                goto error_exit;
+
+            /*
+             * A result that has no JSON form.  The status line has gone
+             * out by now, so the client learns it here, from a JSON-RPC
+             * error in the place of this reply, the way it learns of an
+             * error in Tarantool.  It used to be a "[BUG]" in the log
+             * and a connection closed in the middle of the response.
+             */
+            why = ctx->tc->errmsg ? ctx->tc->errmsg : "json formatter: failed";
+
+            ctx->pos = ctx->output;
+
+            if (!tp2json_printf(ctx, "{\"id\":%zu,\"error\":{\"message\":",
+                                (size_t) tp_getreqid(&ctx->r)))
+            {
+                OOM_TP2JSON;
+            }
+
+            emsg = json_encode_string_ns(&ctx->pos, ctx->end - ctx->pos,
+                                         why, strlen(why));
+            if (emsg) {
+                ctx->tc->output_full = 1;
+                goto error_exit;
+            }
+
+            if (!tp2json_printf(ctx, ",\"code\":%d}}", ctx->tc->errcode))
+                OOM_TP2JSON;
+
+            return TP_TNT_ERROR;
+        }
 
     }
 
