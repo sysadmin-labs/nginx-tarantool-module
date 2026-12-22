@@ -412,6 +412,9 @@ static ngx_int_t ngx_http_tnt_format_prepare_kv(ngx_http_request_t *r,
 static u_char * ngx_http_tnt_read_next(ngx_str_t *str, u_char sep);
 static ngx_int_t ngx_http_tnt_format_bind_bad_request(ngx_http_request_t *r,
         ngx_str_t *name, const char *msg);
+static ngx_int_t ngx_http_tnt_encode_int(struct tp *tp, ngx_str_t *value);
+static ngx_int_t ngx_http_tnt_encode_double(struct tp *tp, ngx_str_t *value,
+        ngx_int_t single);
 static ngx_int_t ngx_http_tnt_format_bind_operation(ngx_http_request_t *r,
         struct tp *tp, ngx_str_t *name, ngx_str_t *val);
 
@@ -2036,6 +2039,86 @@ ngx_http_tnt_format_bind_bad_request(ngx_http_request_t *r, ngx_str_t *name,
 }
 
 
+/*
+ * The number a request argument holds, all of it or not at all.  The
+ * value was cut to 15 characters in a 16-byte buffer and read with
+ * atoll() and atof(), so 12345678901234567890 was stored as
+ * 123456789012345, "abc" as 0 and "12x" as 12, without a word.
+ * NGX_DECLINED says it is not a number; the caller answers 400.
+ */
+static ngx_int_t
+ngx_http_tnt_encode_int(struct tp *tp, ngx_str_t *value)
+{
+    u_char    *p, *e;
+    uint64_t  u, d;
+    ngx_int_t neg;
+
+    p = value->data;
+    e = value->data + value->len;
+
+    neg = (p < e && *p == '-');
+    if (neg) {
+        p++;
+    }
+
+    if (p == e) {
+        return NGX_DECLINED;
+    }
+
+    for (u = 0; p < e; p++) {
+        if (*p < '0' || *p > '9') {
+            return NGX_DECLINED;
+        }
+        d = *p - '0';
+        if (u > (UINT64_MAX - d) / 10) {
+            return NGX_DECLINED;
+        }
+        u = u * 10 + d;
+    }
+
+    if (neg && u != 0) {
+        if (u > (uint64_t) INT64_MAX + 1) {
+            return NGX_DECLINED;
+        }
+        if (tp_encode_int(tp, u == (uint64_t) INT64_MAX + 1
+                              ? INT64_MIN : -(int64_t) u) == NULL)
+        {
+            return NGX_ERROR;
+        }
+        return NGX_OK;
+    }
+
+    return tp_encode_uint(tp, u) == NULL ? NGX_ERROR : NGX_OK;
+}
+
+
+static ngx_int_t
+ngx_http_tnt_encode_double(struct tp *tp, ngx_str_t *value, ngx_int_t single)
+{
+    char    buf[64], *end;
+    double  v;
+
+    if (value->len == 0 || value->len >= sizeof(buf)) {
+        return NGX_DECLINED;
+    }
+
+    ngx_memcpy(buf, value->data, value->len);
+    buf[value->len] = '\0';
+
+    errno = 0;
+    v = strtod(buf, &end);
+    if (end != buf + value->len || errno == ERANGE) {
+        return NGX_DECLINED;
+    }
+
+    if (single) {
+        v = (float) v;
+    }
+
+    return tp_encode_double(tp, v) == NULL ? NGX_ERROR : NGX_OK;
+}
+
+
 static ngx_int_t
 ngx_http_tnt_format_bind_operation(ngx_http_request_t *r, struct tp *tp,
         ngx_str_t *name, ngx_str_t *val)
@@ -2104,7 +2187,6 @@ ngx_http_tnt_format_bind(ngx_http_request_t *r,
     ngx_http_tnt_loc_conf_t      *tlcf;
     ngx_int_t                    update_started;
     ngx_int_t                    upsert_add_ops_started;
-    char                         num_buf[16];
 
     tlcf = ngx_http_get_module_loc_conf(r, ngx_http_tnt_module);
 
@@ -2204,40 +2286,24 @@ ngx_http_tnt_format_bind(ngx_http_request_t *r,
 
             break;
         case TP_INT:
-
-            snprintf(num_buf, sizeof(num_buf), "%.*s",
-                    (int) value->len, (char *) value->data);
-
-            if (*value->data == '-') {
-
-                if (tp_encode_int(tp, (int64_t) atoll(num_buf)) == NULL) {
-                    goto oom;
-                }
-
-            } else if (tp_encode_uint(tp, (int64_t) atoll(num_buf)) == NULL) {
+            rc = ngx_http_tnt_encode_int(tp, value);
+            if (rc == NGX_ERROR) {
                 goto oom;
+            } else if (rc != NGX_OK) {
+                return ngx_http_tnt_format_bind_bad_request(
+                        r, &fmt_val[i].name, "A number is expecting.");
             }
-
             break;
         case TP_DOUBLE:
-
-            snprintf((char *) num_buf, sizeof(num_buf), "%.*s",
-                    (int) value->len, (char *) value->data);
-
-            if (tp_encode_double(tp, atof(num_buf)) == NULL) {
-                goto oom;
-            }
-
-            break;
         case TP_FLOAT:
-
-            snprintf((char *) num_buf, sizeof(num_buf), "%.*s",
-                    (int) value->len, (char *) value->data);
-
-            if (tp_encode_double(tp, (float) atof(num_buf)) == NULL) {
+            rc = ngx_http_tnt_encode_double(tp, value,
+                                            fmt_val[i].type == TP_FLOAT);
+            if (rc == NGX_ERROR) {
                 goto oom;
+            } else if (rc != NGX_OK) {
+                return ngx_http_tnt_format_bind_bad_request(
+                        r, &fmt_val[i].name, "A number is expecting.");
             }
-
             break;
         case TP_STR:
             if (tp_encode_str(tp, (const char *) value->data,

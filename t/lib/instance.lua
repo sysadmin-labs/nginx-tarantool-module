@@ -29,7 +29,7 @@ box.cfg{
 
 -- users: id 512, a unique primary index on id (index 0) and a non-unique
 -- secondary index on age (index 1).  nginx speaks to it as guest, which
--- may read and write this space and nothing else.
+-- may read and write this space and "numbers" below, nothing else.
 local users = box.schema.space.create('users', {
     id = 512,
     format = {
@@ -51,7 +51,16 @@ local secret = box.schema.space.create('secret', {id = 513})
 secret:create_index('primary')
 secret:insert{1, 'not for guest'}
 
+-- numbers: id 514, one field that takes any number, so what an insert
+-- through nginx stored comes back as it was stored.
+local numbers = box.schema.space.create('numbers', {
+    id = 514,
+    format = {{name = 'n', type = 'number'}},
+})
+numbers:create_index('primary', {parts = {'n'}})
+
 box.schema.user.grant('guest', 'read,write', 'space', 'users')
+box.schema.user.grant('guest', 'read,write', 'space', 'numbers')
 
 -- Functions.  Each one is registered and guest may execute exactly these;
 -- a call to anything else is refused by Tarantool as well.

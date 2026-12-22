@@ -599,7 +599,64 @@ GET /users/insert?id=5&name=eve
 
 
 
-=== TEST 22: a form-encoded body fills the format instead of the query string
+=== TEST 22: a number from the request is taken whole or refused
+The value used to be cut to 15 characters and read with atoll(), so
+12345678901234567890 was stored as 123456789012345, abc as 0 and 12x
+as 12.  The largest unsigned integer goes in exactly.
+--- config
+    location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
+    location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
+--- request eval
+[
+    "GET /users/insert?id=8&name=hal&age=18446744073709551615",
+    "GET /users/delete?id=8",
+    "GET /users/insert?id=8&name=hal&age=18446744073709551616",
+    "GET /users/insert?id=abc&name=hal&age=1",
+    "GET /users/insert?id=8&name=hal&age=12x",
+    "GET /users/insert?id=8&name=hal&age=",
+    "GET /users/insert?id=8&name=hal&age=-",
+]
+--- error_code eval
+[200, 200, 400, 400, 400, 400, 400]
+--- response_body eval
+[
+    '{"id":0,"result":[[8,"hal",18446744073709551615]]}',
+    '{"id":0,"result":[[8,"hal",18446744073709551615]]}',
+    q({"error":{"code":400,"message":"'age=' is invalid. A number is expecting."}}),
+    q({"error":{"code":400,"message":"'id=' is invalid. A number is expecting."}}),
+    q({"error":{"code":400,"message":"'age=' is invalid. A number is expecting."}}),
+    q({"error":{"code":400,"message":"'age=' is invalid. A number is expecting."}}),
+    q({"error":{"code":400,"message":"'age=' is invalid. A number is expecting."}}),
+]
+
+
+
+=== TEST 23: a negative integer and a double from the request reach Tarantool whole
+Space 514 takes any number, and an insert answers with what it stored:
+INT64_MIN, and a double that needs seventeen significant digits.
+--- config
+    location /n { tnt_insert 514 "n=%n"; tnt_pass tnt; }
+    location /d { tnt_insert 514 "n=%d"; tnt_pass tnt; }
+--- request eval
+[
+    "GET /n?n=-9223372036854775808",
+    "GET /n?n=-9223372036854775809",
+    "GET /d?n=0.12345678901234568",
+    "GET /d?n=1.5x",
+]
+--- error_code eval
+[200, 400, 200, 400]
+--- response_body eval
+[
+    '{"id":0,"result":[[-9223372036854775808]]}',
+    q({"error":{"code":400,"message":"'n=' is invalid. A number is expecting."}}),
+    '{"id":0,"result":[[0.12345678901234568]]}',
+    q({"error":{"code":400,"message":"'n=' is invalid. A number is expecting."}}),
+]
+
+
+
+=== TEST 24: a form-encoded body fills the format instead of the query string
 --- config
     location /users/insert { tnt_insert 512 "id=%n&name=%s&age=%n"; tnt_pass tnt; }
     location /users/delete { tnt_delete 512 0 "id=%n"; tnt_pass tnt; }
@@ -612,7 +669,7 @@ Content-Type: application/x-www-form-urlencoded
 
 
 
-=== TEST 23: a space guest has no privilege on stays shut, even when nginx names it
+=== TEST 25: a space guest has no privilege on stays shut, even when nginx names it
 --- config
     location /secret { tnt_select 513 0 0 10 eq "id=%n"; tnt_pass tnt; }
 --- request
@@ -622,7 +679,7 @@ GET /secret?id=1
 
 
 
-=== TEST 24: the allow lists decide which space and index a request may name
+=== TEST 26: the allow lists decide which space and index a request may name
 The last id of a list used to be dropped, so "512" allowed no space
 at all and "0,1" only index 0.  A space on the list still answers to
 Tarantool's privileges: 513 is allowed in /two and refused by Tarantool.
@@ -659,7 +716,7 @@ Tarantool's privileges: 513 is allowed in /two and refused by Tarantool.
 
 
 
-=== TEST 25: a slow function does not hold up the rest of nginx
+=== TEST 27: a slow function does not hold up the rest of nginx
 The slow call is open in Tarantool for the whole block: it returns only
 when release() is called, which is the block's second request.  The
 first one goes to a location that has nothing to do with Tarantool.
@@ -682,7 +739,7 @@ main::wait_for('the slow call to be waiting in Tarantool', sub {
 
 
 
-=== TEST 26: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
+=== TEST 28: a function past tnt_read_timeout is a 504, and its late answer goes nowhere
 The abandoned call is still waiting when release() runs, so release()
 counts it; the call after that gets its own result and not the
 abandoned one's.
@@ -715,7 +772,7 @@ abandoned one's.
 
 
 
-=== TEST 27: a connection that has delivered everything is used again
+=== TEST 29: a connection that has delivered everything is used again
 A single call, a batch and a single call again through an upstream that
 keeps one connection; Tarantool sees them all come in on the same one.
 --- http_config
@@ -738,7 +795,7 @@ keeps one connection; Tarantool sees them all come in on the same one.
 
 
 
-=== TEST 28: a client that leaves in the middle of a batch does not hand its answers to the next request
+=== TEST 30: a client that leaves in the middle of a batch does not hand its answers to the next request
 The batch gets the answer to add() at once; slow() is still waiting when
 the client goes away.  The upstream connection owes the rest of the
 batch, so it must not go back to the keepalive cache: the next request
@@ -782,7 +839,7 @@ POST /api
 
 
 
-=== TEST 29: a batch cut off by tnt_read_timeout does not hand its answers to the next request
+=== TEST 31: a batch cut off by tnt_read_timeout does not hand its answers to the next request
 The same batch, but the client stays and nginx gives up on Tarantool.
 nginx itself drops an upstream connection that timed out, whatever the
 module says about keepalive; this holds that.
@@ -818,7 +875,7 @@ upstream timed out
 
 
 
-=== TEST 30: Tarantool restarted under a running nginx is reached again
+=== TEST 32: Tarantool restarted under a running nginx is reached again
 Before the restart a call leaves a connection in the keepalive pool;
 while Tarantool is down a request fails with 502 instead of hanging;
 after it is back the same nginx process answers from the new instance.

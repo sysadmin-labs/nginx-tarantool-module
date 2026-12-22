@@ -28,6 +28,12 @@
 
 ### Fixed
 
+- **A number from the request was cut short or made up.** A CRUD value
+  for `%n`, `%d` or `%f` was cut to 15 characters and read with
+  `atoll()` or `atof()`, so `12345678901234567890` was stored as
+  `123456789012345`, `abc` as 0 and `12x` as 12. It is read whole now,
+  over the full range of a 64-bit integer, and a value that is not a
+  number is answered with 400.
 - **A request could get the answer meant for another client.** The
   module marked the upstream connection as reusable after any part of a
   reply it had parsed. When a client went away in the middle of a batch,

@@ -206,6 +206,10 @@ operation of `tnt_upsert` `%on`, `%os` ... An update or upsert value is
 `<op>,<field>,<value>`, the field counted from 1 as in Lua:
 `?id=4&name==,2,david&age=%2B,3,1` sets field 2 and adds 1 to field 3.
 A literal `+` has to travel as `%2B`, a bare one is a space.
+A value for `%n` is a whole integer between -2^63 and 2^64-1, one for
+`%d` or `%f` a whole number as `strtod()` reads it; anything else, a
+trailing character included, is answered with 400 and does not reach
+Tarantool.
 
 Five names are taken from the request instead of the directive, and are
 written with two percent signs, which is what the parser compares:
