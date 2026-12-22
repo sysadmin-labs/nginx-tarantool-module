@@ -1517,6 +1517,16 @@ ngx_http_tnt_format_compile(ngx_conf_t *cf, ngx_http_tnt_loc_conf_t *conf,
                     return NGX_CONF_ERROR;
                 }
 
+                /*
+                 * Zeroed whole: ngx_array_push() hands out pool memory
+                 * as it is, and update_key and upsert_op below are only
+                 * ever set to 1, never to 0.  Left alone they held
+                 * whatever the pool had there, so a plain tuple field
+                 * could be counted as an update key and drop out of the
+                 * tuple it belonged to.
+                 */
+                ngx_memzero(val, sizeof(ngx_http_tnt_format_value_t));
+
                 val->name = fmt_val.name;
                 val->value.len = 0;
 

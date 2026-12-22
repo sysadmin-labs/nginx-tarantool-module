@@ -17,6 +17,12 @@
   key in the body was not skipped either and left the parser in the
   middle of its value. Keys above 63 stay out of the bitmap, and unknown
   body keys are stepped over.
+- **CRUD requests could go out as broken msgpack.** A compiled format
+  field took its update key and upsert flags from whatever the pool
+  memory held, so a `tnt_select` key could be counted as an update key
+  and the request sent with an empty key array; with `NGX_DEBUG_PALLOC`
+  every CRUD request came back as `Invalid MsgPack - packet body`. The
+  field is cleared before it is filled.
 - CI: the Test::Nginx cache is now keyed by the Perl build, not just by
   the runner OS.  When the hosted image moved to Ubuntu 26.04 the cached
   `~/perl5` tree was restored against a new interpreter and every test
